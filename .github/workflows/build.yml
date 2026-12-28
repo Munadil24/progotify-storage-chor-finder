@@ -1,0 +1,27 @@
+name: Build and test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Delete-safety tests
+        run: python tests/test_safety.py
+      - name: Build
+        run: python build.py
+      - name: Run the finished .exe
+        run: python tests/test_exe.py dist/Progotify-Storage-Chor-Finder.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Progotify-Storage-Chor-Finder
+          path: dist/
