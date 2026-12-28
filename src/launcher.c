@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <sddl.h>
 #include <stdio.h>
 #include <wchar.h>
 #include <stdlib.h>
@@ -11,32 +12,50 @@ static void lf(ISzAllocPtr p, void *a) { free(a); }
 static const ISzAlloc alloc = { la, lf };
 static wchar_t self[1024], py[1200];
 static HANDLE done;
-static DWORD run(const wchar_t *cmd, BOOL quiet) {
-    static wchar_t b[8192]; STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi; DWORD rc = 1;
-    wcsncpy(b, cmd, 8191);
-    if (!CreateProcessW(NULL, b, NULL, NULL, !quiet, quiet ? CREATE_NO_WINDOW : 0, NULL, NULL, &si, &pi)) return 9009;
-    if (!quiet && done) {
-        HANDLE w[2] = { pi.hProcess, done };
-        if (WaitForMultipleObjects(2, w, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) FreeConsole();  /* scan finished: close the black window */
+static BOOL hidden_mode;                 /* --no-open: used by the tests, shows no window */
+int show_window(const wchar_t *url, const wchar_t *dll, const wchar_t *data, HANDLE process, void (*ready)(void));
+static wchar_t dir[600], view[600];
+/* delete a folder of ours with everything in it; links are removed, never followed */
+static BOOL wipe(const wchar_t *p) {
+    wchar_t *f = malloc(2200 * sizeof *f); WIN32_FIND_DATAW d; HANDLE h; DWORD a = GetFileAttributesW(p);
+    if (!f || a == INVALID_FILE_ATTRIBUTES || wcslen(p) > 1800) { free(f); return a == INVALID_FILE_ATTRIBUTES; }
+    if (!(a & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        _snwprintf(f, 2200, L"%ls\\*", p);
+        if ((h = FindFirstFileW(f, &d)) != INVALID_HANDLE_VALUE) {
+            do {
+                if (!wcscmp(d.cFileName, L".") || !wcscmp(d.cFileName, L"..")) continue;
+                _snwprintf(f, 2200, L"%ls\\%ls", p, d.cFileName);
+                if (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) wipe(f); else DeleteFileW(f);
+            } while (FindNextFileW(h, &d));
+            FindClose(h);
+        }
     }
-    WaitForSingleObject(pi.hProcess, INFINITE); GetExitCodeProcess(pi.hProcess, &rc);
-    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); return rc;
+    free(f); return RemoveDirectoryW(p);
 }
-static wchar_t dir[600];
 /* remove our own folders left behind when the PC was switched off; only our known file names, never through links */
 static void stale(const wchar_t *base) {
     static const wchar_t *k[] = { L"python.exe", L"python312.dll", L"python312.zip", L"python312._pth", L"vcruntime140.dll", L"_ctypes.pyd",
-                                  L"_socket.pyd", L"select.pyd", L"libffi-8.dll", L"LICENSE.txt" };
+                                  L"_socket.pyd", L"select.pyd", L"libffi-8.dll", L"WebView2Loader.dll", L"address.txt", L"LICENSE.txt", L"WebView2-LICENSE.txt" };
     wchar_t p[900]; WIN32_FIND_DATAW d; HANDLE h; int i;
+    wchar_t t[400]; GetTempPathW(400, t);
+    _snwprintf(p, 900, L"%lsProgotifyView-????????", t);                                 /* page data of an earlier run */
+    if ((h = FindFirstFileW(p, &d)) != INVALID_HANDLE_VALUE) {
+        do {
+            _snwprintf(p, 900, L"%ls%ls\\EBWebView\\lockfile", t, d.cFileName);
+            if (!DeleteFileW(p) && GetLastError() == ERROR_SHARING_VIOLATION) continue;     /* in use by another copy */
+            _snwprintf(p, 900, L"%ls%ls", t, d.cFileName); wipe(p);
+        } while (FindNextFileW(h, &d));
+        FindClose(h);
+    }
     _snwprintf(p, 900, L"%lsProgotify-????????????", base);
     if ((h = FindFirstFileW(p, &d)) == INVALID_HANDLE_VALUE) return;
     do {
         if (!(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
-        for (i = 0; i < 10; i++) {
+        for (i = 0; i < 13; i++) {
             _snwprintf(p, 900, L"%ls%ls\\%ls", base, d.cFileName, k[i]);
             if (!DeleteFileW(p) && !i && GetLastError() != ERROR_FILE_NOT_FOUND) break;   /* still running: leave it alone */
         }
-        if (i == 10) { _snwprintf(p, 900, L"%ls%ls", base, d.cFileName); RemoveDirectoryW(p); }
+        if (i == 13) { _snwprintf(p, 900, L"%ls%ls", base, d.cFileName); RemoveDirectoryW(p); }
     } while (FindNextFileW(h, &d));
     FindClose(h);
 }
@@ -49,9 +68,12 @@ static BOOL unpack(BOOL admin) {
     b = malloc(raw); if (!b || LzmaDecode(b, &raw, z + 13, &in, z, 5, LZMA_FINISH_ANY, &st, &alloc) != SZ_OK) return FALSE;
     if (admin) { GetWindowsDirectoryW(base, 380); wcscat(base, L"\\Temp\\"); } else GetTempPathW(400, base);
     stale(base);
+    /* with admin rights, only administrators may open the folder, so nobody can slip a file into it */
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, FALSE };
+    if (admin) ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL);
     for (t = 0; t < 50; t++) {
         _snwprintf(dir, 600, L"%lsProgotify-%08lx%04x", base, GetTickCount() ^ (GetCurrentProcessId() << 12), t);
-        if (CreateDirectoryW(dir, NULL)) break;          /* must be new, never reuse an existing folder */
+        if (CreateDirectoryW(dir, admin ? &sa : NULL)) break;          /* must be new, never reuse an existing folder */
     }
     if (t == 50) return FALSE;
     for (p = b; p < b + raw; p += n) {
@@ -61,19 +83,35 @@ static BOOL unpack(BOOL admin) {
         if (h == INVALID_HANDLE_VALUE || !WriteFile(h, p, n, &k, NULL) || k != n) return FALSE;
         CloseHandle(h);
     }
+    GetTempPathW(400, base); _snwprintf(view, 600, L"%lsProgotifyView-%08lx", base, GetTickCount() ^ (GetCurrentProcessId() << 12));
     free(b); _snwprintf(py, 1200, L"\"%ls\\python.exe\"", dir); return TRUE;
 }
 static void cleanup(void) {
-    wchar_t f[700]; WIN32_FIND_DATAW d; HANDLE h; int t;
-    for (t = 0; dir[0] && t < 20; t++) {
-        _snwprintf(f, 700, L"%ls\\*", dir);
-        if ((h = FindFirstFileW(f, &d)) != INVALID_HANDLE_VALUE) {
-            do { _snwprintf(f, 700, L"%ls\\%ls", dir, d.cFileName); DeleteFileW(f); } while (FindNextFileW(h, &d));
-            FindClose(h);
+    int t;
+    for (t = 0; dir[0] && t < 20 && !wipe(dir); t++) Sleep(100);
+    for (t = 0; view[0] && t < 80 && !wipe(view); t++) Sleep(100);      /* the web view needs a moment to let go */
+}
+static void ready(void) { FreeConsole(); }                              /* our window is up: close the black one */
+static int start(const wchar_t *cmd) {
+    static wchar_t b[8192]; wchar_t f[700], url[300] = L"", args[320]; char u[300] = ""; DWORD n = 0, rc = 1; HANDLE h, w[2];
+    STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
+    wcsncpy(b, cmd, 8191);
+    if (!CreateProcessW(NULL, b, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) return 1;
+    w[0] = pi.hProcess; w[1] = done;
+    if (WaitForMultipleObjects(2, w, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+        _snwprintf(f, 700, L"%ls\\address.txt", dir);
+        if ((h = CreateFileW(f, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) { ReadFile(h, u, 299, &n, NULL); CloseHandle(h); }
+        u[n] = 0; MultiByteToWideChar(CP_UTF8, 0, u, -1, url, 300);
+        _snwprintf(f, 700, L"%ls\\WebView2Loader.dll", dir);
+        if (hidden_mode || !url[0]) FreeConsole();
+        else if (!show_window(url, f, view, pi.hProcess, ready)) {
+            _snwprintf(args, 320, L"\"%ls\"", url);
+            ShellExecuteW(NULL, L"open", L"explorer.exe", args, NULL, SW_SHOWNORMAL);     /* no WebView2: use the browser */
+            FreeConsole();
         }
-        if (RemoveDirectoryW(dir)) return;
-        Sleep(100);
     }
+    WaitForSingleObject(pi.hProcess, INFINITE); GetExitCodeProcess(pi.hProcess, &rc);
+    CloseHandle(pi.hProcess); CloseHandle(pi.hThread); return (int)rc;
 }
 static BOOL WINAPI closing(DWORD e) { if (e == CTRL_CLOSE_EVENT) { Sleep(300); cleanup(); } return e != CTRL_CLOSE_EVENT; }
 int wmain(int argc, wchar_t **argv) {
@@ -81,7 +119,7 @@ int wmain(int argc, wchar_t **argv) {
     for (i = 1; i < argc; i++) {
         if (!wcscmp(argv[i], L"--elevated")) elevated = TRUE;
         else if (!wcscmp(argv[i], L"--no-admin")) noadmin = TRUE;
-        else if (!wcscmp(argv[i], L"--no-open") || !wcscmp(argv[i], L"--serve")) { wcscat(extra, L" "); wcscat(extra, argv[i]); }
+        else if (!wcscmp(argv[i], L"--no-open") || !wcscmp(argv[i], L"--serve")) { if (!wcscmp(argv[i], L"--no-open")) hidden_mode = TRUE; wcscat(extra, L" "); wcscat(extra, argv[i]); }
     }
     GetModuleFileNameW(NULL, self, 1024);
     SetConsoleTitleW(L"Progotify Storage Chor Finder");
@@ -92,12 +130,12 @@ int wmain(int argc, wchar_t **argv) {
     }
     SetConsoleCtrlHandler(closing, TRUE);
     if (!unpack(IsUserAnAdmin())) { printf("\n  Could not prepare the tool (disk full or blocked by antivirus). Press Enter to close "); fflush(stdout); getchar(); cleanup(); return 1; }
-    SetEnvironmentVariableW(L"PROGOTIFY_SELF", self);
+    SetEnvironmentVariableW(L"PROGOTIFY_SELF", self); SetEnvironmentVariableW(L"PROGOTIFY_VIEW", view);
     { SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE }; wchar_t n[32];
       done = CreateEventW(&sa, TRUE, FALSE, NULL); _snwprintf(n, 32, L"%llu", (unsigned long long)(ULONG_PTR)done); SetEnvironmentVariableW(L"PROGOTIFY_EVENT", n); }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);   /* make Explorer refresh cached icons */
     /* the script is a plain-text resource between two markers; nothing is written to the temp folder */
     _snwprintf(cmd, 8192, L"%ls -I -c \"import os;b=open(os.environ['PROGOTIFY_SELF'],'rb').read();k=b'#PROGOTIFY-'+b'SCRIPT#';"
         L"exec(compile(b.split(k)[1].decode('utf-8'),'storage_chor_finder.py','exec'))\" --no-admin%ls", py, extra);
-    i = (int)run(cmd, FALSE); cleanup(); return i;
+    i = start(cmd); cleanup(); return i;
 }

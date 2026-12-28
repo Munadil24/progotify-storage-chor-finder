@@ -753,28 +753,76 @@ def sweep(p, temp, dry, st):
             except OSError: st[2] += 1                              # in use: leave it
     finally: _k32.CloseHandle(h)
 
-def running():
-    """Numbers of the apps that are open right now."""
-    ids = (ctypes.c_ulong * 8192)(); n = ctypes.c_ulong(); r = set(); ex = set()
+def processes():
+    """(pid, path) of the programs in the person's own session. Windows services run in session 0 and are left out:
+    they do not use the person's caches, and many never stop, so they must not block cleaning."""
+    ids = (ctypes.c_ulong * 16384)(); n = ctypes.c_ulong(); sess = ctypes.c_ulong()
     _k32.OpenProcess.restype = ctypes.c_void_p
     _k32.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_wchar_p, ctypes.c_void_p]
-    if not _k32.K32EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(n)): return r
+    if not _k32.K32EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(n)): return
+    mine = ctypes.c_ulong(); _k32.ProcessIdToSessionId(os.getpid(), ctypes.byref(mine))
     for pid in ids[:n.value // 4]:
-        h = _k32.OpenProcess(0x1000, 0, pid) if pid and pid != os.getpid() else None
+        if not pid or pid == os.getpid() or not _k32.ProcessIdToSessionId(pid, ctypes.byref(sess)) or sess.value == 0 != mine.value: continue
+        h = _k32.OpenProcess(0x1000, 0, pid)
         if not h: continue
-        b = ctypes.create_unicode_buffer(1024); c = ctypes.c_ulong(1024)
-        if _k32.QueryFullProcessImageNameW(h, 0, b, ctypes.byref(c)): ex.add(b.value.lower())
-        _k32.CloseHandle(h)
-    for x in ex:
-        if x.startswith(OWN + "\\") or x == SELF.lower(): continue
-        d = os.path.dirname(x)
-        while len(d) > 3:
-            if d in owned:
-                if owned[d] >= 0: r.add(roots[owned[d]][1])
-                break
-            d = os.path.dirname(d)
-        if not x.startswith(winl): r.update(idmap.get(comp(os.path.splitext(os.path.basename(x))[0]), ()))
+        b = ctypes.create_unicode_buffer(2048); c = ctypes.c_ulong(2048)
+        ok = _k32.QueryFullProcessImageNameW(h, 0, b, ctypes.byref(c)); _k32.CloseHandle(h)
+        x = b.value
+        if ok and x.lower() != SELF.lower() and not x.lower().startswith(OWN + "\\"): yield pid, x
+
+def owner(path):
+    """The app whose folder a program runs from. Only the folder counts: another program may well have the same name."""
+    d = os.path.dirname(path.lower())
+    while len(d) > 3:
+        if d in owned: return roots[owned[d]][1] if owned[d] >= 0 else None
+        d = os.path.dirname(d)
+
+def running():
+    """Apps that are open right now: number -> [(pid, path)]."""
+    r = defaultdict(list)
+    for pid, x in processes():
+        ai = owner(x)
+        if ai is None and not x.lower().startswith(winl + "\\"):       # an app whose folder is not known: fall back to its name
+            l = [i for i in idmap.get(comp(os.path.splitext(os.path.basename(x))[0]), ()) if not any(c == "install" and a == i for _, a, c, _ in roots)]
+            ai = l[0] if len(l) == 1 else None
+        if ai is not None and not apps[ai].pwa: r[ai].append((pid, x))
     return r
+
+_u32 = ctypes.WinDLL("user32"); _ENUM = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+_u32.IsWindowVisible.argtypes = [ctypes.c_void_p]; _u32.GetWindow.argtypes = [ctypes.c_void_p, ctypes.c_uint]; _u32.GetWindow.restype = ctypes.c_void_p
+_u32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.c_void_p]; _u32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+_u32.EnumWindows.argtypes = [_ENUM, ctypes.c_void_p]
+def windows_of(pids):
+    r = []
+    def each(h, _):
+        p = ctypes.c_ulong(); _u32.GetWindowThreadProcessId(h, ctypes.byref(p))
+        if p.value in pids and _u32.IsWindowVisible(h) and not _u32.GetWindow(h, 4): r.append((h, p.value))
+        return 1
+    _u32.EnumWindows(_ENUM(each), None)
+    return r
+
+def open_now():
+    """For the report: which apps are open, through which programs, and whether they show a window."""
+    r = running(); seen = {p for _, p in windows_of({p for l in r.values() for p, _ in l})}
+    return {ai: {"exe": sorted({os.path.basename(x) for _, x in l}, key=str.lower)[:4], "win": any(p in seen for p, _ in l)} for ai, l in r.items()}
+
+def close_app(ai, force):
+    """Ask an app to close as if its X was pressed. Only with force, which the person confirms, end what is left."""
+    l = running().get(ai, ())
+    if force:
+        _k32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        for pid, x in l:
+            h = _k32.OpenProcess(0x1001, 0, pid)
+            if not h: continue
+            b = ctypes.create_unicode_buffer(2048); c = ctypes.c_ulong(2048)
+            if _k32.QueryFullProcessImageNameW(h, 0, b, ctypes.byref(c)) and b.value == x: _k32.TerminateProcess(h, 1)   # still the same program
+            _k32.CloseHandle(h)
+    else:
+        for h, _ in windows_of({p for p, _ in l}): _u32.PostMessageW(h, 0x10, 0, 0)
+    for _ in range(12 if l else 0):
+        time.sleep(.5)
+        if ai not in running(): return True
+    return not l
 
 def free_space():
     f = ctypes.c_ulonglong()
@@ -795,13 +843,13 @@ def in_parallel(jobs, fn):
     for t in th: t.join()
 
 def plan():
-    t = targets(); st = {ai: [0, 0, 0] for ai in t}; run = running(); lk = threading.Lock()
+    t = targets(); st = {ai: [0, 0, 0] for ai in t}; run = open_now(); lk = threading.Lock()
     def one(x):
         s = [0, 0, 0]; sweep("\\\\?\\" + x[1][0], x[1][1] == "temp", True, s)
         with lk:
             for i in range(3): st[x[0]][i] += s[i]
     in_parallel([(ai, x) for ai, l in t.items() for x in l], one)
-    r = [{"u": ai, "n": apps[ai].name, "z": s[0], "c": s[1], "run": ai in run} for ai, s in st.items() if s[0] >= 1 << 20]
+    r = [{"u": ai, "n": apps[ai].name, "z": s[0], "c": s[1], "run": run.get(ai)} for ai, s in st.items() if s[0] >= 1 << 20]
     return {"items": sorted(r, key=lambda x: -x["z"]), "free": free_space()}
 
 CLEAN = {"state": "idle"}
@@ -885,6 +933,7 @@ def main():
     if isdir(t): assign("T", t, "temp", r"Windows\Temp", keep_orphans=False); orphan(r"Windows\Temp", t, "temp")
     here = os.path.dirname(sys.executable)      # do not count this tool's own unpacked files
     if os.path.basename(here).startswith("Progotify-"): owned[here.lower()] = -1
+    if os.environ.get("PROGOTIFY_VIEW"): owned[os.environ["PROGOTIFY_VIEW"].lower()] = -1
     rt.start()
     scan_all()
     rt.join(6)
@@ -902,12 +951,15 @@ def main():
     if "--no-open" in args and "--serve" not in args: return
     url = serve(html)
     if url and "--serve" in args: print("  URL " + url, flush=True)
-    else: subprocess.Popen([j(WIN, "explorer.exe"), url or out])   # explorer opens the browser without admin rights
+    if os.environ.get("PROGOTIFY_EVENT"):                       # started by the .exe: it shows the page in its own window
+        with open(j(os.path.dirname(sys.executable), "address.txt"), "w") as f: f.write(url or "")
+        if not url and out and "--no-open" not in args: subprocess.Popen([j(WIN, "explorer.exe"), out])
+    elif "--no-open" not in args: subprocess.Popen([j(WIN, "explorer.exe"), url or out])   # explorer opens the browser without admin rights
     if not url: return
     release_console()
     # a small silent helper stays only while the report is open in the browser, for the "open folder" buttons
     PAGE["seen"].wait(90)
-    while PAGE["open"] or CLEAN["state"] in ("run", "rescan") or time.monotonic() - PAGE["left"] < 12: time.sleep(1)
+    while PAGE["open"] or CLEAN["state"] in ("run", "rescan") or time.monotonic() - PAGE["left"] < (3 if os.environ.get("PROGOTIFY_EVENT") and "--no-open" not in args else 12): time.sleep(.5)
 
 PAGE = {"open": 0, "left": time.monotonic(), "seen": threading.Event()}
 def release_console():
@@ -955,6 +1007,10 @@ def serve(html):
                         with lock: PAGE["open"] -= 1; PAGE["left"] = time.monotonic()
                     return
                 elif verb == "GET" and rest == "plan": code, out = "200 OK", json.dumps(plan()).encode()
+                elif verb == "GET" and rest == "running": code, out = "200 OK", json.dumps(open_now()).encode()
+                elif verb == "POST" and hd.get("origin") == "http://" + host and re.fullmatch(r"(close|kill)/\d{1,6}", rest):
+                    what, _, n = rest.partition("/")
+                    code, out = "200 OK", json.dumps({"closed": int(n) < len(apps) and close_app(int(n), what == "kill")}).encode()
                 elif verb == "GET" and rest == "progress": code, out = "200 OK", json.dumps(progress()).encode()
                 elif verb == "GET" and rest == "data": code, out = "200 OK", (CLEAN.get("data") or "null").encode()
                 elif verb == "POST" and hd.get("origin") == "http://" + host and re.fullmatch(r"clean/\d{1,6}(,\d{1,6}){0,2000}", rest):
