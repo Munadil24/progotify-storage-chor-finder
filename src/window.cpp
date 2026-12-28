@@ -61,22 +61,19 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_GETMINMAXINFO: ((MINMAXINFO *)l)->ptMinTrackSize = {420, 480}; return 0;
     case WM_TIMER: if (WaitForSingleObject(helper, 0) == WAIT_OBJECT_0) DestroyWindow(h); return 0;
     case WM_DPICHANGED: { RECT *r = (RECT *)l; SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); return 0; }
-    case WM_DESTROY: if (ctl) { ctl->Close(); ctl = NULL; } PostQuitMessage(0); return 0;
+    case WM_DESTROY: if (ctl) { ctl->Close(); ctl->Release(); ctl = NULL; } PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
 
-// Returns 0 if WebView2 cannot be used here. Otherwise returns 1 after the person closes the window.
-extern "C" int show_window(const wchar_t *url, const wchar_t *dll, const wchar_t *data, HANDLE process, void (*ready)(void)) {
+static int show(HMODULE lib, const wchar_t *url, const wchar_t *data, HANDLE process, void (*ready)(void)) {
     typedef HRESULT(STDAPICALLTYPE * Create)(PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions *, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *);
     typedef HRESULT(STDAPICALLTYPE * Version)(PCWSTR, LPWSTR *);
-    HMODULE lib = LoadLibraryExW(dll, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32); LPWSTR ver = NULL; MSG m; WNDCLASSEXW c = {sizeof c};
-    if (!lib) return 0;
+    LPWSTR ver = NULL; MSG m; WNDCLASSEXW c = {sizeof c};
     Create create = (Create)(void *)GetProcAddress(lib, "CreateCoreWebView2EnvironmentWithOptions");
     Version version = (Version)(void *)GetProcAddress(lib, "GetAvailableCoreWebView2BrowserVersionString");
     if (!create || !version || FAILED(version(NULL, &ver)) || !ver) return 0;
     CoTaskMemFree(ver);
-    if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) return 0;
     HINSTANCE me = GetModuleHandleW(NULL); address = url; helper = process;
     c.lpfnWndProc = proc; c.hInstance = me; c.lpszClassName = L"ProgotifyStorageChorFinder"; c.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
     c.hbrBackground = CreateSolidBrush(RGB(8, 11, 7));
@@ -107,4 +104,14 @@ extern "C" int show_window(const wchar_t *url, const wchar_t *dll, const wchar_t
     DestroyWindow(win);
     while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) ;
     return 0;
+}
+
+// Returns 0 if WebView2 cannot be used here. Otherwise returns 1 after the person closes the window.
+extern "C" int show_window(const wchar_t *url, const wchar_t *dll, const wchar_t *data, HANDLE process, void (*ready)(void)) {
+    HMODULE lib = LoadLibraryExW(dll, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!lib) return 0;
+    int r = 0;
+    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) { r = show(lib, url, data, process, ready); CoUninitialize(); }
+    FreeLibrary(lib);                   // otherwise the file stays in use and the temporary folder cannot be removed
+    return r;
 }
