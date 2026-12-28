@@ -47,6 +47,29 @@ assert os.path.getsize(base + r"\Settings\login") == 1 << 20
 new = json.loads(call("data")[1]); left = next(a for a in new["apps"] if a["u"] == app["u"])
 assert left["s"] == 1 << 20, left
 print("cleaned 42 MB, settings untouched")
+
+# an app that is open: found by its folder, closed only when asked
+demo = base + r"\demo.exe"; shutil.copy(os.path.join(os.environ["SystemRoot"], "System32", "ping.exe"), demo)
+put = os.path.join(base, "Cache", "again")
+with open(put, "wb") as f: f.write(b"x" * (3 << 20))
+q = subprocess.Popen([demo, "-n", "900", "127.0.0.1"], stdout=subprocess.DEVNULL, creationflags=0x08000000); time.sleep(1); assert q.poll() is None
+u = str(app["u"]); r = json.loads(call("running")[1])
+assert r[u]["exe"] == ["demo.exe"] and not r[u]["win"], r
+assert call("clean/" + u, post=True)[0] == 204
+for _ in range(600):
+    r = json.loads(call("progress")[1])
+    if r["state"] in ("done", "error"): break
+    time.sleep(.2)
+assert r["items"][0]["run"] and os.path.exists(put), "cleaned an app that was open"
+assert call("kill/" + u, post=True, headers={"Origin": "http://evil.example"})[0] == 404 and q.poll() is None
+assert json.loads(call("close/" + u, post=True)[1])["closed"] is False and q.poll() is None      # no window to close politely
+assert json.loads(call("kill/" + u, post=True)[1])["closed"] is True and q.wait(5) is not None
+assert u not in json.loads(call("running")[1])
+print("open app: noticed, left alone, then closed on request")
 shutil.rmtree(base)
-p.kill()
+p.kill(); time.sleep(100)                                     # the helper of this run stops by itself when no page is open
+args = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_window.py"), exe]
+if os.environ.get("GITHUB_ACTIONS"):
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pillow"], check=True); args.append(os.path.join(os.environ["RUNNER_TEMP"], "window.png"))
+sys.stdout.flush(); subprocess.run(args, check=True)
 print("OK")

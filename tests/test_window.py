@@ -1,0 +1,38 @@
+"""Opens the finished .exe the way a person does and checks its own window. Windows with WebView2 only.
+
+    python tests/test_window.py dist/Progotify-Storage-Chor-Finder.exe [picture.png]
+"""
+import ctypes, glob, os, subprocess, sys, tempfile, time
+from ctypes import wintypes as w
+exe = os.path.abspath(sys.argv[1]); u = ctypes.WinDLL("user32"); u.FindWindowW.restype = w.HWND; u.FindWindowW.argtypes = [w.LPCWSTR, w.LPCWSTR]
+u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]; u.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, ctypes.c_int]
+webviews = lambda: subprocess.run(["tasklist", "/fi", "imagename eq msedgewebview2.exe", "/fo", "csv", "/nh"], capture_output=True, text=True).stdout.count("msedgewebview2")
+left = lambda: glob.glob(os.path.join(os.environ["SystemRoot"], "Temp", "Progotify-*")) + glob.glob(os.path.join(tempfile.gettempdir(), "Progotify*-*"))
+def webview2():
+    import winreg
+    for r, k in ((winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node"), (winreg.HKEY_CURRENT_USER, "Software")):
+        try:
+            with winreg.OpenKey(r, k + r"\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}") as q: return winreg.QueryValueEx(q, "pv")[0]
+        except OSError: pass
+v = webview2(); print("WebView2:", v)
+if not v: print("skipped: no WebView2 here"); sys.exit()
+before = webviews()
+p = subprocess.Popen([exe, "--no-admin"], creationflags=subprocess.CREATE_NEW_CONSOLE); t0 = time.time(); h = None
+while not h and time.time() - t0 < 900 and p.poll() is None: time.sleep(.5); h = u.FindWindowW("ProgotifyStorageChorFinder", None)
+assert h, "the window did not open"
+t = ctypes.create_unicode_buffer(200); u.GetWindowTextW(h, t, 200); print("window after %.0f s:" % (time.time() - t0), ascii(t.value))
+time.sleep(12)
+assert u.IsWindow(h) and p.poll() is None, "the window did not stay open"
+assert webviews() > before, "the page is not shown with WebView2"
+if len(sys.argv) > 2:
+    from PIL import ImageGrab
+    r = w.RECT(); u.GetWindowRect(h, ctypes.byref(r)); im = ImageGrab.grab((r.left, r.top, r.right, r.bottom)); im.save(sys.argv[2])
+    if os.environ.get("GITHUB_ACTIONS"):                    # show the picture in the log
+        import base64, io
+        b = io.BytesIO(); im.convert("RGB").resize((900, 900 * im.height // im.width)).save(b, "JPEG", quality=50); s = base64.b64encode(b.getvalue()).decode()
+        for i in range(0, len(s), 1000): print("PIC", s[i:i + 1000])
+    c = im.convert("RGB").resize((200, 130)); lime = sum(1 for a in c.getdata() if a[1] > 180 and a[1] > a[2] + 80 and a[0] > 100)
+    print("picture", im.size, "lime pixels", lime); assert lime > 60, "the report is not visible in the window"
+u.PostMessageW(h, 0x10, 0, 0)                               # press X
+p.wait(40); print("closed with its window; left behind:", left()); assert not left()
+print("OK")
