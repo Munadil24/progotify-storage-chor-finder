@@ -10,9 +10,9 @@
 [![Free, not for sale](https://img.shields.io/badge/free-not_for_sale-b8f135.svg)](LICENSE)
 
 <details>
-<summary><a href="https://github.com/Munadil24/progotify-storage-chor-finder/releases/latest/download/Progotify-Storage-Chor-Finder.exe"><img src="docs/images/download-bn.png" height="80" alt="এক ক্লিকে ডাউনলোড করুন"></a> <img src="docs/images/coffee.png" height="80" alt="Buy me a coffee"></summary>
+<summary><a href="https://github.com/Munadil24/progotify-storage-chor-finder/releases/latest/download/Progotify-Storage-Chor-Finder.exe"><img src="docs/images/download-bn.png" height="80" alt="এক ক্লিকে ডাউনলোড করুন"></a> <picture><img src="docs/images/coffee.png" height="80" alt="Buy me a coffee"></picture></summary>
 <br>
-<img src="docs/images/bkash-qr.png" width="330" alt="বিকাশ QR কোড, 01303780465">
+<picture><img src="docs/images/bkash-qr.png" width="330" alt="বিকাশ QR কোড, 01303780465"></picture>
 </details>
 
 [সব ভার্সন](https://github.com/Munadil24/progotify-storage-chor-finder/releases) · [English](README.en.md)

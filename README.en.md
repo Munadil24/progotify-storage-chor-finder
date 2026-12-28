@@ -6,9 +6,9 @@
 **Finds out how much disk space each Windows program really uses, and can clear caches and temp files in one click.**
 
 <details>
-<summary><a href="https://github.com/Munadil24/progotify-storage-chor-finder/releases/latest/download/Progotify-Storage-Chor-Finder.exe"><img src="docs/images/download-en.png" height="80" alt="Download for Windows"></a> <img src="docs/images/coffee.png" height="80" alt="Buy me a coffee"></summary>
+<summary><a href="https://github.com/Munadil24/progotify-storage-chor-finder/releases/latest/download/Progotify-Storage-Chor-Finder.exe"><img src="docs/images/download-en.png" height="80" alt="Download for Windows"></a> <picture><img src="docs/images/coffee.png" height="80" alt="Buy me a coffee"></picture></summary>
 <br>
-<img src="docs/images/bkash-qr.png" width="330" alt="bKash QR code, 01303780465">
+<picture><img src="docs/images/bkash-qr.png" width="330" alt="bKash QR code, 01303780465"></picture>
 </details>
 
 [All versions](https://github.com/Munadil24/progotify-storage-chor-finder/releases) · [বাংলা](README.md)
