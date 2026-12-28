@@ -4,8 +4,8 @@
 100 RCDATA "payload.bin"
 101 RCDATA "runtime.bin"
 1 VERSIONINFO
-FILEVERSION 1,3,0,0
-PRODUCTVERSION 1,3,0,0
+FILEVERSION 1,4,0,0
+PRODUCTVERSION 1,4,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 {
@@ -16,8 +16,8 @@ FILETYPE VFT_APP
   VALUE "LegalCopyright", "Progotify. Free for everyone, source available, not for sale."
   VALUE "Comments", "Released by progotify.com"
   VALUE "OriginalFilename", "Progotify Storage Chor Finder.exe"
-  VALUE "FileVersion", "1.3.0"
-  VALUE "ProductVersion", "1.3.0"
+  VALUE "FileVersion", "1.4.0"
+  VALUE "ProductVersion", "1.4.0"
  } }
  BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
 }

@@ -484,9 +484,10 @@ def reg_all():
 
 # ------------------------------------------------------------------ parallel scan
 stats = {"files": 0, "denied": 0}
+PROCS = []
 trees = defaultdict(lambda: [0, 0]); bigs = []; greens = []
 def scan_all():
-    trees.clear(); bigs.clear(); greens.clear(); stats.update(files=0, denied=0)
+    trees.clear(); bigs.clear(); greens.clear(); stats.update(files=0, denied=0); PROCS.clear()
     q = deque(("\\\\?\\" + p, i, "", 0, c) for i, (p, _, c, _) in enumerate(roots))
     cond = threading.Condition(); state = {"busy": 0, "dead": 0}
     n = max(2, min(8, os.cpu_count() or 4))
@@ -497,7 +498,7 @@ def scan_all():
         try:
             p = subprocess.Popen([sys.executable, "-I", "-S", "-E", "-c", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  creationflags=0x08000000)
-            send = p.stdin; recv = p.stdout
+            PROCS.append(p); send = p.stdin; recv = p.stdout
             send.write(len(own).to_bytes(4, "little")); send.write(own); send.flush()
             while True:
                 with cond:
@@ -593,17 +594,19 @@ def app_signal(a):
     if a.kind == "sys": return sg(2, "Windows বা অন্য সফটওয়্যার চালাতে এটা লাগে।")
     return sg(1, "দরকার না হলে Windows Settings > Apps থেকে আনইনস্টল করুন। ফোল্ডার ধরে মুছবেন না।")
 
+META = {}
 OPEN = []                     # every folder the report may open, by number
+_open = []                    # the same, while a new result is being built
 def mark(a, x, path, root, cat, parent):
     if not x["n"]: return
     x["q"] = classify(a, os.path.basename(path) if cat != "reg" else "", root, cat, parent, path)
     if cat != "reg":
-        x["x"] = len(OPEN); OPEN.append((path, bool(x.get("f"))))
+        x["x"] = len(_open); _open.append((path, bool(x.get("f"))))
     for y in x["d"]: mark(a, y, path + "\\" + y["n"] if cat != "reg" else "", root, cat, x["q"])
 
 # ------------------------------------------------------------------ result tree
 def build():
-    OPEN.clear()
+    _open.clear()
     per = [dict() for _ in roots]              # rel -> node
     cats = [defaultdict(int) for _ in apps]
     def node(ri, rel, cat):
@@ -662,6 +665,7 @@ def build():
         go = next((x["x"] for x in ns if x["k"] == "install" and "x" in x), next((x["x"] for x in ns if "x" in x), -1))
         res.append({"u": i, "q": ns[0]["q"] if a.kind == "left" and ns else app_signal(a), "x": go, "n": a.name, "v": a.ver, "p": a.pub, "t": a.kind, "r": a.rep, "s": tot, "k": dict(cats[i]), "d": ns, "i": a.note, "w": a.date})
     res.sort(key=lambda x: -x["s"])
+    META["gen"] = META.get("gen", 0) + 1; OPEN[:] = _open       # app and folder numbers belong to this scan only
     return res
 
 def human(b):
@@ -670,7 +674,6 @@ def human(b):
         b /= 1024
     return "%.2f TB" % b
 
-META = {}
 def pack_data(res):
     return json.dumps(dict(META, apps=res, files=stats["files"], denied=stats["denied"], sig=SIGS, when=time.strftime("%d-%m-%Y %H:%M")),
                       separators=(",", ":")).replace("<", "\\u003c")
@@ -854,6 +857,7 @@ def plan():
 
 CLEAN = {"state": "idle"}
 _clean = threading.Lock()
+USING = [0]                   # requests that are reading the lists right now
 def clean_run(want):
     try:
         t = targets(); run = running(); per = {}; before = free_space()
@@ -882,21 +886,15 @@ def clean_run(want):
 def progress():
     p = list(CLEAN.get("items", {}).values())
     return {"state": CLEAN["state"], "z": sum(x["z"] for x in p) + sum(list(CLEAN.get("live", {}).values())), "items": p,
-            "before": CLEAN.get("before", 0), "after": CLEAN.get("after", 0)}
+            "files": stats["files"], "before": CLEAN.get("before", 0), "after": CLEAN.get("after", 0)}
 
-def main():
-    try: sys.stdout.reconfigure(errors="replace")
-    except Exception: pass
-    args = sys.argv[1:]
-    adm = is_admin()
-    if not adm and not {"--elevated", "--no-admin"} & set(args):
-        print("\n  Asking for administrator permission...")
-        if elevate(): return
-        print("  Permission not given. Continuing without it; some folders will stay hidden.")
-    print("\n  PROGOTIFY STORAGE CHOR FINDER - finds which program really eats your disk")
-    print("  (scanning only looks; nothing is deleted unless you choose it in the report)")
-    print("  By progotify.com - free for everyone, not for sale\n")
-    enable_backup_privilege()
+REG = {}
+def measure():
+    """Find every installed program and its folders from nothing, then measure them. Runs at the start and on refresh."""
+    if REG.get("t"):                            # an earlier registry count that is still going must not write into the new lists
+        REG_BUDGET[0] = 0; REG["t"].join()
+    for x in (apps, by_name, owned, roots, idmap, pub2, long_ids, aliases, extra, trees, bigs, greens): x.clear()
+    REG_BUDGET[0] = 120000; stats.update(files=0, denied=0)
     U = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
     add_uninstall(HKLM, U, winreg.KEY_WOW64_64KEY, "HKLM")
     add_uninstall(HKLM, U, winreg.KEY_WOW64_32KEY, "HKLM (32-bit)")
@@ -906,7 +904,7 @@ def main():
     install_roots()
     build_ids()
     print("  %d installed programs found" % len(apps))
-    rt = threading.Thread(target=reg_all, daemon=True)
+    rt = REG["t"] = threading.Thread(target=reg_all, daemon=True)
     windows_installer()
     assign_guid(j(PD, "Package Cache"), r"ProgramData\Package Cache")
     for p in PF:
@@ -937,7 +935,36 @@ def main():
     rt.start()
     scan_all()
     rt.join(6)
-    res = build()
+    return build()
+
+def refresh_run():
+    """The refresh button: measure everything again. If that fails, the earlier result stays as it was."""
+    t = time.perf_counter()
+    while USING[0]: time.sleep(.05)             # a request that still reads the old lists finishes first
+    all_ = (apps, by_name, owned, roots, idmap, pub2, long_ids, aliases, extra, trees, bigs, greens, stats, OPEN, META)
+    old = [x.copy() for x in all_]
+    try:
+        res = measure(); META["secs"] = round(time.perf_counter() - t, 1)
+        CLEAN["data"] = pack_data(res); save(page(res)); CLEAN["state"] = "done"
+    except Exception as e:
+        for x, o in zip(all_, old):
+            x.clear(); (x.extend if isinstance(x, list) else x.update)(o)
+        CLEAN.update(state="error", msg=str(e)[:200])
+
+def main():
+    try: sys.stdout.reconfigure(errors="replace")
+    except Exception: pass
+    args = sys.argv[1:]
+    adm = is_admin()
+    if not adm and not {"--elevated", "--no-admin"} & set(args):
+        print("\n  Asking for administrator permission...")
+        if elevate(): return
+        print("  Permission not given. Continuing without it; some folders will stay hidden.")
+    print("\n  PROGOTIFY STORAGE CHOR FINDER - finds which program really eats your disk")
+    print("  (scanning only looks; nothing is deleted unless you choose it in the report)")
+    print("  By progotify.com - free for everyone, not for sale\n")
+    enable_backup_privilege()
+    res = measure()
     secs = time.perf_counter() - T0
     META.update(secs=round(secs, 1), admin=adm, pc=env.get("COMPUTERNAME", ""))
     html = page(res)
@@ -960,6 +987,9 @@ def main():
     # a small silent helper stays only while the report is open in the browser, for the "open folder" buttons
     PAGE["seen"].wait(90)
     while PAGE["open"] or CLEAN["state"] in ("run", "rescan") or time.monotonic() - PAGE["left"] < (3 if os.environ.get("PROGOTIFY_EVENT") and "--no-open" not in args else 12): time.sleep(.5)
+    for p in list(PROCS):                       # closed in the middle of a refresh
+        try: p.kill()
+        except OSError: pass
 
 PAGE = {"open": 0, "left": time.monotonic(), "seen": threading.Event()}
 def release_console():
@@ -995,7 +1025,9 @@ def serve(html):
             hd = {k.strip().lower(): v.strip() for k, _, v in (l.partition(":") for l in ls[1:])}
             code, out = "404 Not Found", b""
             if hd.get("host") == host and path.startswith(key):
-                rest = path[len(key):]
+                rest = path[len(key):]; what = rest.partition("/")[0]
+                mine = verb == "POST" and hd.get("origin") == "http://" + host
+                same = hd.get("x-scan") == str(META.get("gen"))        # numbers from an older scan mean something else now
                 if verb == "GET" and not rest: code, out = "200 OK", page_now()
                 elif verb == "GET" and rest == "live":          # stays connected while the page is open
                     c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\nretry: 2000\n\n")
@@ -1006,21 +1038,33 @@ def serve(html):
                     finally:
                         with lock: PAGE["open"] -= 1; PAGE["left"] = time.monotonic()
                     return
-                elif verb == "GET" and rest == "plan": code, out = "200 OK", json.dumps(plan()).encode()
-                elif verb == "GET" and rest == "running": code, out = "200 OK", json.dumps(open_now()).encode()
-                elif verb == "POST" and hd.get("origin") == "http://" + host and re.fullmatch(r"(close|kill)/\d{1,6}", rest):
-                    what, _, n = rest.partition("/")
-                    code, out = "200 OK", json.dumps({"closed": int(n) < len(apps) and close_app(int(n), what == "kill")}).encode()
+                elif verb == "GET" and rest in ("plan", "running") or mine and re.fullmatch(r"(close|kill)/\d{1,6}", rest):
+                    with _clean:
+                        ok = CLEAN["state"] != "refresh" and (verb == "GET" or same)
+                        if ok: USING[0] += 1
+                    if not ok: code = "409 Conflict"
+                    else:
+                        try:
+                            if verb == "GET": r = plan() if rest == "plan" else open_now()
+                            else: n = int(rest[len(what) + 1:]); r = {"closed": n < len(apps) and close_app(n, what == "kill")}
+                        finally:
+                            with _clean: USING[0] -= 1
+                        code, out = "200 OK", json.dumps(r).encode()
                 elif verb == "GET" and rest == "progress": code, out = "200 OK", json.dumps(progress()).encode()
                 elif verb == "GET" and rest == "data": code, out = "200 OK", (CLEAN.get("data") or "null").encode()
-                elif verb == "POST" and hd.get("origin") == "http://" + host and re.fullmatch(r"clean/\d{1,6}(,\d{1,6}){0,2000}", rest):
+                elif mine and (rest == "refresh" or re.fullmatch(r"clean/\d{1,6}(,\d{1,6}){0,2000}", rest)):
                     with _clean:
-                        busy = CLEAN["state"] in ("run", "rescan")
-                        if not busy: CLEAN.clear(); CLEAN["state"] = "run"
+                        busy = CLEAN["state"] in ("run", "rescan", "refresh") or what == "clean" and not same
+                        if not busy:
+                            d = CLEAN.get("data"); CLEAN.clear(); CLEAN.update(state="refresh" if what == "refresh" else "run", data=d)
+                            stats["files"] = 0
                     if busy: code = "409 Conflict"
                     else:
-                        threading.Thread(target=clean_run, args=({int(x) for x in rest[6:].split(",")},)).start(); code = "204 No Content"
-                elif verb == "POST" and hd.get("origin") == "http://" + host and re.fullmatch(r"open/\d{1,7}", rest) and int(rest[5:]) < len(OPEN):
+                        code = "204 No Content"
+                        if what == "refresh": threading.Thread(target=refresh_run, daemon=True).start()
+                        else: threading.Thread(target=clean_run, args=({int(x) for x in rest[6:].split(",")},)).start()
+                elif mine and re.fullmatch(r"open/\d{1,7}", rest) and not same: code = "409 Conflict"
+                elif mine and re.fullmatch(r"open/\d{1,7}", rest) and int(rest[5:]) < len(OPEN):
                     p, f = OPEN[int(rest[5:])]
                     if f and os.path.isfile(p): cmd = '"%s" /select,"%s"' % (j(WIN, "explorer.exe"), p)
                     elif isdir(p): cmd = '"%s" "%s"' % (j(WIN, "explorer.exe"), p)
