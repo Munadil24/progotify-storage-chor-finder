@@ -1,0 +1,993 @@
+import sys, os, re, json, time, marshal, threading, subprocess, ctypes, fnmatch, winreg
+from collections import defaultdict, deque
+
+WORKER = r'''@@WORKER@@'''   # filled in by build.py from worker.py
+HTML = r'''@@HTML@@'''       # filled in by build.py from report.html
+
+_w = {"__name__": "worker"}; exec(WORKER, _w); green = _w["green"]
+T0 = time.perf_counter()
+SELF = os.path.abspath(os.environ.get("PROGOTIFY_SELF") or sys.argv[0])
+env = os.environ
+WIN = env.get("SystemRoot", r"C:\Windows")
+j = os.path.join
+isdir = os.path.isdir
+
+# ------------------------------------------------------------------ admin
+def is_admin():
+    try: return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception: return False
+
+def elevate():
+    f = ctypes.windll.shell32.ShellExecuteW
+    f.restype = ctypes.c_ssize_t
+    f.argtypes = [ctypes.c_void_p] + [ctypes.c_wchar_p] * 4 + [ctypes.c_int]
+    return f(None, "runas", sys.executable, '-I -x "%s" --elevated' % SELF, os.path.dirname(SELF), 1) > 32
+
+def enable_backup_privilege():
+    """Lets an admin list folders such as WindowsApps that are normally closed. Read only."""
+    try:
+        a = ctypes.WinDLL("advapi32"); k = ctypes.WinDLL("kernel32")
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        a.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_void_p)]
+        class TP(ctypes.Structure):
+            _pack_ = 4
+            _fields_ = [("n", ctypes.c_ulong), ("luid", ctypes.c_longlong), ("attr", ctypes.c_ulong)]
+        a.AdjustTokenPrivileges.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(TP), ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p]
+        h = ctypes.c_void_p()
+        a.OpenProcessToken(k.GetCurrentProcess(), 0x28, ctypes.byref(h))
+        l = ctypes.c_longlong()
+        a.LookupPrivilegeValueW(None, "SeBackupPrivilege", ctypes.byref(l))
+        a.AdjustTokenPrivileges(h, 0, ctypes.byref(TP(1, l.value, 2)), 0, None, None)
+    except Exception:
+        pass
+
+# ------------------------------------------------------------------ registry helpers
+HKLM, HKU = winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_USERS
+R = winreg.KEY_READ
+def rkey(h, p, f=0):
+    try: return winreg.OpenKey(h, p, 0, R | f)
+    except OSError: return None
+def rsubs(k):
+    r = []
+    if not k: return r
+    try:
+        for i in range(winreg.QueryInfoKey(k)[0]):
+            r.append(winreg.EnumKey(k, i))
+    except OSError: pass
+    return r
+def rvals(k):
+    r = {}
+    if not k: return r
+    try:
+        for i in range(winreg.QueryInfoKey(k)[1]):
+            n, v, _ = winreg.EnumValue(k, i); r[n] = v
+    except OSError: pass
+    return r
+REG_BUDGET = [120000]
+def rsize(h, p, f=0):
+    k = rkey(h, p, f)
+    if not k or REG_BUDGET[0] <= 0: return 0
+    REG_BUDGET[0] -= 1
+    s = 0
+    with k:
+        for n, v in rvals(k).items():
+            s += len(n) * 2 + 24
+            if isinstance(v, (bytes, bytearray)): s += len(v)
+            elif isinstance(v, str): s += len(v) * 2 + 2
+            elif isinstance(v, list): s += sum(len(x) * 2 + 2 for x in v)
+            else: s += 8
+        for c in rsubs(k):
+            s += 80 + len(c) + rsize(h, p + "\\" + c, f)
+    return s
+
+# ------------------------------------------------------------------ names
+def words(*a): return frozenset(" ".join(a).split())
+VENDORS = words("google microsoft adobe mozilla jetbrains bravesoftware apple applecomputer intel nvidia nvidiacorporation amd",
+    "oracle java autodesk corel samsung lenovo dell hp asus asustek msi logitech razer valve epicgames ubisoft electronicarts",
+    "eagames riotgames rockstargames blizzardentertainment wondershare bytedance tencent alibaba xiaomi huawei cisco vmware",
+    "macromedia sony ibm yahoo realtek naver foxitsoftware kingsoft opera operasoftware unity unitytechnologies",
+    "blackmagicdesign techsmith malwarebytes piriform avg avast kasperskylab eset programs packages anthropic openai",
+    "bluestackssystems tracker nchsoftware nchswiftsound gog gogcom")
+GENERIC = VENDORS - words("java opera unity malwarebytes anthropic openai") | words("app application update updater uninstall uninstaller uninst unins000 unins001 setup installer install launcher main",
+    "helper common data bin tools software windows program files x64 x86 win64 win32 client icon product maintenancetool",
+    "system user users default temp cache config local roaming service manager desktop studio pro free core runtime driver games game media video audio photo music")
+_par = re.compile(r"[\(\[].*?[\)\]]")
+_ver = re.compile(r"\bv?\d+(?:[._]\d+)+\S*|\bversion\b|\b(?:x64|x86|x86_64|amd64|arm64|win32|win64|64[- ]?bit|32[- ]?bit|user|machine|edition|en-us|bn-bd)\b", re.I)
+_tail = re.compile(r"(?:[\s\-_]+\d+)+$")
+_np = re.compile(r"[\W_]+")
+_upd = re.compile(r"[-_ .]?updater?$", re.I)
+_guid = re.compile(r"\{[0-9A-Fa-f\-]{36}\}")
+def comp(s): return _np.sub("", s.lower())
+def clean(s): return _tail.sub("", _ver.sub(" ", _par.sub(" ", s)).strip(" -_.,"))
+def cc(s): return comp(clean(s)) or comp(s)
+
+RUNTIME = re.compile(r"redistributable|visual c\+\+|\.net (core|runtime|host|framework|desktop)|desktop runtime|asp\.net|webview2|directx|"
+    r"\bdrivers?\b|chipset|^microsoft edge|^microsoft onedrive$|update health|pc health|update for windows|windows app runtime|bonjour|vulkan run ?time", re.I)
+
+# folders whose name does not resemble the program that fills them.  L Local, R Roaming, W LocalLow, P ProgramData, H home
+ALIAS = [
+ (r"^google chrome$", "L/google/chrome R/google/chrome L/google/crashreports"),
+ (r"^google drive", "L/google/drivefs"),
+ (r"^microsoft edge$", "L/microsoft/edge P/microsoft/edge*"),
+ (r"^microsoft onedrive", "L/microsoft/onedrive P/microsoft onedrive"),
+ (r"visual studio code( \(user\)| \(system\))?$|^microsoft visual studio code", "R/code H/.vscode H/.vscode-shared L/vscode-* L/microsoft/vscode-*"),
+ (r"^visual studio (community|professional|enterprise|build)", "L/microsoft/visualstudio* R/microsoft/visualstudio* P/microsoft/visualstudio* H/.nuget L/nuget L/microsoft/vsapplicationinsights L/microsoft/msbuild"),
+ (r"^android studio", "H/.android L/android H/.gradle L/google/androidstudio* R/google/androidstudio* H/.kotlin L/kotlin H/.skiko H/.m2"),
+ (r"^docker desktop", "L/docker* R/docker* P/docker* H/.docker"),
+ (r"^node\.?js", "L/npm-cache R/npm R/npm-cache L/pnpm* L/yarn L/node-gyp L/ms-playwright* H/.npm H/.yarn H/.cache/puppeteer L/electron L/electron-builder L/node L/nvm R/nvm L/corepack H/.expo H/.bun L/prisma-nodejs R/nuxt* L/turbo* H/.cache/prisma"),
+ (r"^python \d", "L/pip L/uv R/uv H/.cache/huggingface H/.cache/torch H/.cache/whisper H/.cache/pip H/.conda H/.ipython H/.jupyter R/jupyter H/.matplotlib H/.virtualenvs R/python L/pypa L/pypoetry L/py* H/.keras"),
+ (r"^(git|github desktop)\b", "L/githubdesktop R/github?desktop"),
+ (r"^flutter", "L/pub H/.pub-cache H/.dart* H/.flutter*"),
+ (r"^cursor", "R/cursor H/.cursor* L/cursor*"),
+ (r"antigravity", "R/antigravity* H/.antigravity* H/.gemini L/antigravity*"),
+ (r"^windsurf", "R/windsurf H/.codeium H/.windsurf"),
+ (r"^claude", "R/claude L/anthropicclaude L/claude* H/.claude* P/claude*"),
+ (r"^ollama", "H/.ollama L/ollama"),
+ (r"^lm ?studio", "H/.lmstudio H/.cache/lm-studio R/lm studio"),
+ (r"^windows subsystem for linux|^wsl|^ubuntu", "L/wsl L/lxss"),
+ (r"bluestacks", "P/bluestacks* L/bluestacks* H/.bluestacks*"),
+ (r"^ldplayer", "R/xuanzhi* R/ldplayer*"),
+ (r"^virtualbox|oracle virtualbox|oracle vm virtualbox", "H/.virtualbox P/virtualbox"),
+ (r"^zoom", "R/zoom L/zoom"),
+ (r"^telegram", "R/telegram desktop"),
+ (r"^whatsapp", "R/whatsapp L/whatsapp"),
+ (r"^capcut", "L/capcut* R/capcut*"),
+ (r"^obs studio", "R/obs-studio P/obs-studio*"),
+ (r"^mozilla firefox", "L/mozilla/firefox R/mozilla/firefox P/mozilla*"),
+ (r"^brave", "L/bravesoftware/* R/bravesoftware/*"),
+ (r"^opera", "R/opera software L/opera software"),
+ (r"^epic games launcher", "L/epicgameslauncher L/unrealengine* P/epic"),
+ (r"^steam$", "L/steam"),
+ (r"^unity hub", "R/unityhub R/unity L/unity L/unityhub* P/unity"),
+ (r"^microsoft (365|office)", "L/microsoft/office R/microsoft/office L/microsoft/outlook R/microsoft/outlook R/microsoft/templates L/microsoft/onenote R/microsoft/word R/microsoft/excel P/microsoft/clicktorun R/microsoft/teams"),
+ (r"^mongodb compass", "R/mongodb compass L/mongodbcompass"),
+ (r"^internet download manager", "R/idm R/dmcache"),
+ (r"davinci resolve", "R/blackmagic design P/blackmagic design L/blackmagic design"),
+]
+ALIAS = [(re.compile(a, re.I), b) for a, b in ALIAS]
+# patterns may contain spaces: a new pattern starts at "X/"
+ALIAS = [(a, [x.strip().lower() for x in re.split(r"\s+(?=[LRWPH]/)", b)]) for a, b in ALIAS]
+
+# ------------------------------------------------------------------ apps
+class App:
+    __slots__ = "name ver pub kind rep date ids roots reg locs note guids regname pwa".split()
+    def __init__(s, name, kind="app"):
+        s.name = name; s.kind = kind; s.ver = s.pub = s.date = s.note = s.regname = ""
+        s.rep = 0; s.ids = set(); s.roots = []; s.reg = []; s.locs = []; s.guids = set(); s.pwa = False
+
+apps, by_name = [], {}
+owned = {}            # lower path -> root index
+roots = []            # (path, app index, category, guess)
+
+def nrm(p):
+    p = os.path.expandvars(str(p).strip().strip('"')).replace("/", "\\")
+    if p.startswith("\\\\?\\"): p = p[4:]
+    return os.path.normpath(p).rstrip("\\") if len(p) > 2 else ""
+
+def users():
+    r = []
+    base = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"
+    k = rkey(HKLM, base, winreg.KEY_WOW64_64KEY)
+    for sid in rsubs(k) if k else ():
+        if sid.startswith(("S-1-5-21-", "S-1-12-1-")) and not sid.endswith(".bak"):
+            p = rvals(rkey(HKLM, base + "\\" + sid, winreg.KEY_WOW64_64KEY)).get("ProfileImagePath")
+            if p and isdir(nrm(p)): r.append((sid, nrm(p)))
+    me = nrm(env.get("USERPROFILE", ""))
+    if me and me.lower() not in {p.lower() for _, p in r}: r.append(("", me))
+    return r
+
+def drives():
+    r = []
+    for c in "CDEFGHIJKLMNOPQRSTUVWXYZAB":
+        d = c + ":\\"
+        if ctypes.windll.kernel32.GetDriveTypeW(d) == 3: r.append(d)
+    return r
+
+USERS = users()
+DRIVES = drives()
+PF = []
+for d in DRIVES:
+    for n in ("Program Files", "Program Files (x86)"):
+        if isdir(d + n): PF.append(d + n)
+for v in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
+    p = nrm(env.get(v, ""))
+    if p and p.lower() not in {x.lower() for x in PF} and isdir(p): PF.append(p)
+PD = nrm(env.get("ProgramData", r"C:\ProgramData"))
+winl = WIN.lower()
+
+BASES = set()
+for p in PF: BASES |= {p, j(p, "Common Files")}
+for _, h in USERS:
+    BASES |= {h, os.path.dirname(h)} | {j(h, x) for x in ("AppData", r"AppData\Local", r"AppData\Roaming", r"AppData\LocalLow",
+        r"AppData\Local\Programs", r"AppData\Local\Temp", r"AppData\Local\Packages", "Desktop", "Downloads", "Documents", "Pictures", "Videos", "Music")}
+BASES |= {PD, WIN, j(PD, "Package Cache")}
+BASES = {b.lower() for b in BASES} | {d[:2].lower() for d in DRIVES}
+
+def bad_location(p):
+    l = p.lower()
+    return len(p) < 4 or p[1] != ":" or l in BASES or l == winl or l.startswith(winl + "\\") or "\\package cache" in l \
+        or "installshield installation information" in l or "\\windowsapps" in l
+
+def exe_path(s):
+    s = str(s or "").strip()
+    if "://" in s: return ""
+    m = re.match(r'"([^"]+)"', s) or re.match(r"(.+?\.(?:exe|ico|dll))\b", s, re.I)
+    return nrm(m.group(1)) if m else ""
+
+def add_uninstall(h, sub, flag, tag):
+    k = rkey(h, sub, flag)
+    if not k: return
+    for kn in rsubs(k):
+        q = rkey(h, sub + "\\" + kn, flag)
+        if not q: continue
+        v = rvals(q)
+        name = str(v.get("DisplayName") or "").strip()
+        if not name or v.get("SystemComponent") == 1 or v.get("ParentKeyName") or v.get("ReleaseType") in ("Update", "Hotfix", "Security Update"):
+            continue
+        key = name.lower()
+        a = by_name.get(key)
+        if not a:
+            a = by_name[key] = App(name); apps.append(a)
+            if RUNTIME.search(name): a.kind = "sys"
+        a.ver = a.ver or str(v.get("DisplayVersion") or "")
+        a.pub = a.pub or str(v.get("Publisher") or "").strip()
+        a.date = a.date or str(v.get("InstallDate") or "")
+        e = v.get("EstimatedSize")
+        if isinstance(e, int): a.rep = max(a.rep, e * 1024)
+        a.reg.append((tag + "\\" + sub + "\\" + kn, rsize(h, sub + "\\" + kn, flag)))
+        g = _guid.search(kn)
+        if g: a.guids.add(g.group().upper())
+        else: a.regname = re.sub(r"_is1$", "", kn)
+        un = str(v.get("UninstallString") or "")
+        if re.search(r"--(uninstall-)?app-id", un): a.pwa = True; a.note = "pwa"; continue
+        icon, uex = exe_path(v.get("DisplayIcon")), exe_path(un)
+        loc = nrm(v.get("InstallLocation") or "")
+        if loc.lower().endswith(".exe"): loc = os.path.dirname(loc)
+        if loc and not bad_location(loc) and isdir(loc): a.locs.append(loc)
+        else:
+            for x in (icon, uex):
+                b = os.path.basename(x).lower()
+                if not x or b in ("msiexec.exe", "rundll32.exe", "cmd.exe", "steam.exe", "winget.exe", "powershell.exe"): continue
+                d = os.path.dirname(x)
+                while re.match(r"(app-[\d.]+.*|bin|uninstall(er)?|resources?|_?installer|x64|win64)$", os.path.basename(d), re.I): d = os.path.dirname(d)
+                if not bad_location(d) and isdir(d): a.locs.append(d); break
+        if icon.lower().endswith(".exe"):
+            a.ids.add(comp(os.path.splitext(os.path.basename(icon))[0]))
+
+def add_store(sid, home):
+    p = (sid + r"_Classes" if sid else ".DEFAULT") + r"\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages"
+    k = rkey(HKU, p)
+    if not k and sid:
+        p = p.replace("_Classes", r"\Software\Classes", 1); k = rkey(HKU, p)
+    if not k: return
+    for full in rsubs(k):
+        parts = full.split("_")
+        if len(parts) < 5 or parts[3]: continue                 # resource / language packs
+        v = rvals(rkey(HKU, p + "\\" + full)); base, fam = parts[0], parts[0] + "_" + parts[-1]
+        loc = nrm(v.get("PackageRootFolder") or "")
+        if not loc or loc.lower().startswith(winl) or re.search(r"VCLibs|NET\.Native|UI\.Xaml|WindowsAppRuntime|WinAppRuntime|DirectXRuntime|Services\.Store\.Engagement", base): continue
+        key = "store:" + fam.lower()
+        a = by_name.get(key)
+        if not a:
+            dn = str(v.get("DisplayName") or "")
+            if dn.startswith("@"):
+                buf = ctypes.create_unicode_buffer(512)
+                try: dn = buf.value if ctypes.windll.shlwapi.SHLoadIndirectString(dn, buf, 512, None) == 0 else ""
+                except Exception: dn = ""
+            if not dn or dn.startswith("ms-resource"):
+                dn = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", base.split(".")[-1])
+            a = by_name[key] = App(dn); apps.append(a)
+            a.ver = parts[1]; a.note = "store"
+            if re.match(r"(Microsoft(Windows|Corporation)?|Windows)\.|MicrosoftWindows|MSTeams|Clipchamp", base, re.I): a.kind = "sys"
+        i = apps.index(a)
+        if isdir(loc): add_root(loc, i, "install")
+        d = j(home, r"AppData\Local\Packages", fam)
+        if isdir(d): add_root(d, i, "data")
+
+def add_root(path, ai, cat, guess=False):
+    k = path.lower()
+    if cat == "data" and green(os.path.basename(k), k): cat = "cache"
+    if k in owned: return False
+    owned[k] = len(roots)
+    roots.append((path, ai, cat, guess))
+    return True
+
+# ------------------------------------------------------------------ matching folders to apps
+idmap = defaultdict(list); pub2 = defaultdict(set); long_ids = []; aliases = []
+
+def build_ids():
+    for i, a in enumerate(apps):
+        base = clean(a.name); s = a.ids
+        s |= {comp(a.name), comp(base)}
+        w = base.split()
+        pubw = comp(re.split(r"[ ,.]", a.pub)[0]) if a.pub else ""
+        if len(w) > 1 and (comp(w[0]) in VENDORS or comp(w[0]) == pubw): s.add(comp(" ".join(w[1:])))
+        if a.regname: s.add(cc(a.regname))
+        for l in a.locs: s.add(cc(os.path.basename(l)))
+        own = comp(a.name)
+        a.ids = {x for x in s if len(x) > 1 and (x not in GENERIC or x == own)}
+        if a.pwa: a.ids = {comp(a.name)}
+        if a.kind == "sys" and a.note != "store": a.ids = {x for x in a.ids if len(x) > 5}
+        for x in a.ids:
+            idmap[x].append(i)
+            if len(x) >= 5 and not a.pwa: long_ids.append((x, i))
+        if a.pub:
+            p = re.sub(r"\b(inc|llc|ltd|limited|corp|corporation|gmbh|co|pty|s\.?r\.?o|foundation|software|technologies|the)\b\.?", " ", a.pub, flags=re.I)
+            for x in {comp(p), comp(a.pub), pubw}:
+                if len(x) > 2: pub2[x].add(i)
+    for rx, pats in ALIAS:
+        for i, a in enumerate(apps):
+            if rx.search(a.name) and not a.pwa:
+                aliases.extend((p, i) for p in pats); break
+
+def pick(lst, folder):
+    if len(lst) == 1: return lst[0]
+    f = comp(folder); nums = re.findall(r"\d+", f)
+    return max(lst, key=lambda i: (any(n in comp(apps[i].name) for n in nums), apps[i].kind == "app", not apps[i].pwa, bool(apps[i].locs), apps[i].rep))
+
+def find(name):
+    n = _upd.sub("", name)
+    for c in (comp(n), cc(n)):
+        if c in idmap: return pick(idmap[c], name), False
+    c = cc(n)
+    if len(c) < 5 or c in GENERIC: return None
+    best, bl = None, 0
+    for x, i in long_ids:
+        if c.startswith(x) or x.startswith(c):
+            r = min(len(x), len(c)) / max(len(x), len(c))
+            if r > bl and r >= .4: best, bl = i, r
+    return None if best is None else (best, True)
+
+def alias(key):
+    key = key.lower()
+    for p, i in aliases:
+        if p == key or ("*" in p or "?" in p) and fnmatch.fnmatchcase(key, p): return i
+
+def subdirs(p):
+    try:
+        with os.scandir(p) as it:
+            r = []
+            for e in it:
+                st = e.stat(follow_symlinks=False)
+                if st.st_file_attributes & 0x10 and not st.st_file_attributes & 0x400: r.append(e.name)
+            return r
+    except OSError: return []
+
+SKIP = {"L": words("temp packages programs microsoft_ history d3dscache connecteddevicesplatform comms publishers placeholdertilelogofolder"),
+        "R": words("microsoft_"), "W": words("microsoft"), "H": words("appdata"),
+        "P": {"packages", "package cache", "softwaredistribution", "ssh", "usoprivate", "usoshared", "whesvc", "start menu", "templates", "desktop", "documents"},
+        "I": {"common files", "windowsapps", "modifiablewindowsapps", "internet explorer", "windowspowershell", "uninstall information",
+              "installshield installation information", "reference assemblies", "msbuild", "microsoft update health tools", "system", "services"}, "T": set()}
+MSKIP = words("windows windowsapps credentials crypto protect systemcertificates vault inputpersonalization internet clr_v4.0 clr_v4.0_32 clr_v2.0 network tokenbroker") | {"internet explorer", "windows media", "windows sidebar", "media player", "feeds", "gamedvr"}
+HOMEX = words("scoop go miniconda3 anaconda3 miniforge3 fvm flutter")
+
+def orphan(label, path, cat, kind="left"):
+    a = App(label, kind); apps.append(a); add_root(path, len(apps) - 1, cat)
+
+def assign(letter, base, cat, label, rel="", depth=0, vendor="", keep_orphans=True):
+    for name in subdirs(base):
+        low = name.lower(); path = j(base, name)
+        if path.lower() in owned: continue
+        if depth == 0:
+            if low in SKIP[letter] or letter == "H" and low[0] != "." and low not in HOMEX: continue
+            if letter in "IP" and low.startswith("windows ") and low != "windows kits": continue
+        elif vendor == "microsoft" and low in MSKIP: continue
+        r = rel + "/" + low
+        i = alias(letter + r)
+        if i is not None: add_root(path, i, cat); continue
+        c = comp(name)
+        hit = find(name)
+        if hit and not hit[1] and not (c in VENDORS and depth == 0 and any(k.startswith(path.lower() + "\\") for k in owned)):
+            add_root(path, hit[0], cat); continue
+        if depth == 0 and letter != "T" and (c in VENDORS or c in pub2 or low in (".cache", ".config")):
+            assign(letter, path, cat, label + "\\" + name, r, 1, c, keep_orphans); continue
+        if hit: add_root(path, hit[0], cat, True); continue
+        if depth and len(pub2.get(vendor, ())) == 1:
+            add_root(path, next(iter(pub2[vendor])), cat, True); continue
+        if not keep_orphans or letter == "P" and vendor == "microsoft": continue
+        orphan(label + "\\" + name, path, cat, "sys" if vendor == "microsoft" or c.startswith("microsoft") else "left")
+
+def assign_guid(base, label):
+    """Setup files that Windows keeps after installing."""
+    if not isdir(base): return
+    g2 = {g: i for i, a in enumerate(apps) for g in a.guids}
+    for n in subdirs(base):
+        m = _guid.search(n)
+        if m and m.group().upper() in g2: add_root(j(base, n), g2[m.group().upper()], "inst")
+    orphan(label, base, "inst", "sys")
+
+def pack(g):
+    h = g.strip("{}").split("-")
+    return (h[0][::-1] + h[1][::-1] + h[2][::-1] + "".join(x[1] + x[0] for x in (h[3][i:i+2] for i in (0, 2))) +
+            "".join(x[1] + x[0] for x in (h[4][i:i+2] for i in range(0, 12, 2)))).upper()
+
+extra = []                    # (app index, label, bytes, category)
+def windows_installer():
+    base = j(WIN, "Installer")
+    if not isdir(base): return
+    f2 = {}
+    ud = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData"
+    sids = rsubs(rkey(HKLM, ud, winreg.KEY_WOW64_64KEY))
+    for i, a in enumerate(list(apps)):
+        for g in a.guids:
+            pk = pack(g)
+            for s in sids:
+                k = rkey(HKLM, "%s\\%s\\Products\\%s\\InstallProperties" % (ud, s, pk), winreg.KEY_WOW64_64KEY)
+                lp = rvals(k).get("LocalPackage") if k else None
+                if lp: f2[os.path.basename(lp).lower()] = i
+            for p in (j(base, g), j(base, "$PatchCache$", "Managed", pk)):
+                if isdir(p): add_root(p, i, "inst")
+    apps.append(App(r"Windows\Installer", "sys")); rest = len(apps) - 1
+    n = 0
+    try:
+        with os.scandir(base) as it:
+            for e in it:
+                if e.is_file(follow_symlinks=False):
+                    s = (e.stat(follow_symlinks=False).st_size + 4095) & ~4095
+                    i = f2.get(e.name.lower())
+                    if i is None: n += s
+                    else: extra.append((i, j(base, e.name), s, "inst"))
+    except OSError: pass
+    if n: extra.append((rest, base, n, "inst"))
+
+def install_roots():
+    pf = sorted([p.lower() for p in PF] + [j(p, "Common Files").lower() for p in PF] +
+                [j(h, r"AppData\Local\Programs").lower() for _, h in USERS], key=len, reverse=True)
+    lift = {}; under = defaultdict(set)
+    for i, a in enumerate(apps):
+        for l in a.locs:
+            b = next((b for b in pf if l.lower().startswith(b + "\\")), None)
+            if b:
+                rel = l[len(b) + 1:].split("\\")
+                lift[l] = (l[:len(b)], rel)
+                under[(b, rel[0].lower())].add(rel[1].lower() if len(rel) > 1 else "")
+    pend = []
+    for i, a in enumerate(apps):
+        for l in a.locs:
+            p = l
+            if l in lift:
+                b, rel = lift[l]
+                multi = len(under[(b.lower(), rel[0].lower())] - {""}) > 1
+                p = j(b, *rel[:2]) if comp(rel[0]) in VENDORS or multi else j(b, rel[0])
+            leaf = cc(os.path.basename(p)); own = cc(a.name)
+            score = 2 if leaf == own else 1 if leaf in own or own in leaf else 0
+            pend.append((-score, a.kind == "sys", -a.rep, i, p))
+    pend.sort()
+    for _, _, _, i, p in pend:
+        if not add_root(p, i, "install"):
+            o = roots[owned[p.lower()]][1]
+            if o != i and not apps[i].note: apps[i].note = "shared:" + apps[o].name
+
+# ------------------------------------------------------------------ registry data of each program
+REG_SKIP = words("microsoft classes policies wow6432node registeredapplications clients khronos odbc") | {"windows", "wine"}
+def reg_match(h, base, flag, tag, depth=0, vendor=""):
+    k = rkey(h, base, flag)
+    if not k: return
+    for n in rsubs(k):
+        c = comp(n)
+        if depth == 0 and n.lower() in REG_SKIP: continue
+        hit = find(n)
+        if hit and not hit[1]: i = hit[0]
+        elif depth == 0 and (c in VENDORS or c in pub2):
+            reg_match(h, base + "\\" + n, flag, tag, 1, c); continue
+        elif hit: i = hit[0]
+        elif depth and len(pub2.get(vendor, ())) == 1: i = next(iter(pub2[vendor]))
+        else: continue
+        apps[i].reg.append((tag + "\\" + base + "\\" + n, rsize(h, base + "\\" + n, flag)))
+def reg_all():
+    try:
+        reg_match(HKLM, "SOFTWARE", winreg.KEY_WOW64_64KEY, "HKLM")
+        reg_match(HKLM, "SOFTWARE", winreg.KEY_WOW64_32KEY, "HKLM (32-bit)")
+        for sid, _ in USERS:
+            if sid: reg_match(HKU, sid + r"\Software", 0, "HKU")
+    except Exception: pass
+
+# ------------------------------------------------------------------ parallel scan
+stats = {"files": 0, "denied": 0}
+trees = defaultdict(lambda: [0, 0]); bigs = []; greens = []
+def scan_all():
+    trees.clear(); bigs.clear(); greens.clear(); stats.update(files=0, denied=0)
+    q = deque(("\\\\?\\" + p, i, "", 0, c) for i, (p, _, c, _) in enumerate(roots))
+    cond = threading.Condition(); state = {"busy": 0, "dead": 0}
+    n = max(2, min(8, os.cpu_count() or 4))
+    own = marshal.dumps(frozenset(owned))
+    src = WORKER + "\nserve()\n"
+    def run():
+        batch = None
+        try:
+            p = subprocess.Popen([sys.executable, "-I", "-S", "-E", "-c", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 creationflags=0x08000000)
+            send = p.stdin; recv = p.stdout
+            send.write(len(own).to_bytes(4, "little")); send.write(own); send.flush()
+            while True:
+                with cond:
+                    while not q and state["busy"]: cond.wait()
+                    if not q: cond.notify_all(); break
+                    m = min(64, max(1, len(q) // (n * 2)))
+                    batch = [q.popleft() for _ in range(m)]
+                    state["busy"] += 1
+                b = marshal.dumps(batch)
+                send.write(len(b).to_bytes(4, "little")); send.write(b); send.flush()
+                h = recv.read(4)
+                if len(h) < 4: raise EOFError
+                out, big, left, den, cnt, gr = marshal.loads(recv.read(int.from_bytes(h, "little")))
+                with cond:
+                    for k, v in out.items():
+                        t = trees[k]; t[0] += v[0]; t[1] += v[1]
+                    bigs.extend(big); greens.extend(gr); q.extend(left); batch = None
+                    stats["files"] += cnt; stats["denied"] += den; state["busy"] -= 1
+                    cond.notify_all()
+            send.close(); p.wait()
+        except Exception:
+            with cond:
+                state["dead"] += 1
+                if batch: q.extend(batch); state["busy"] -= 1
+                cond.notify_all()
+    th = [threading.Thread(target=run, daemon=True) for _ in range(n)]
+    for t in th: t.start()
+    while any(t.is_alive() for t in th):
+        for t in th: t.join(0.05)
+        print("\r  Scanning...  %s items   %.1fs " % (format(stats["files"], ","), time.perf_counter() - T0), end="", flush=True)
+    if q:                                      # every worker died (blocked by antivirus?): finish here
+        ns = {}; exec(WORKER, ns); s = list(q)
+        while s:
+            out, big, s, den, cnt, gr = ns["scan"](s, owned, 10**9, 10**9)
+            for k, v in out.items(): t = trees[k]; t[0] += v[0]; t[1] += v[1]
+            bigs.extend(big); greens.extend(gr); stats["files"] += cnt; stats["denied"] += den
+    print()
+
+# ------------------------------------------------------------------ is it safe to delete?   0 green, 1 yellow, 2 red
+SIGS, _si = [], {}
+def sg(level, text):
+    k = (level, text)
+    if k not in _si: _si[k] = len(SIGS); SIGS.append(k)
+    return _si[k]
+HARDWARE = re.compile(r"\bdrivers?\b|realtek|synaptics|\bintel\b|nvidia|amd software|radeon|chipset|firmware|bluetooth|touchpad|elan |wireless|\bwi-?fi\b", re.I)
+KNOWN = {
+ "wsl": "ভার্চুয়াল ডিস্ক। মুছলে ভিতরের সব কন্টেইনার, ইমেজ ও ফাইল হারাবে।",
+ "user data": "ব্রাউজারের বুকমার্ক, সেভ করা পাসওয়ার্ড ও লগইন এখানে থাকে।",
+ "extensions": "ইনস্টল করা এক্সটেনশন। মুছলে আবার ইনস্টল করতে হবে।",
+ "indexeddb": "অ্যাপের জমা ডেটা, যেমন চ্যাট বা অফলাইন ফাইল।",
+ "local storage": "লগইন ও সেটিংস এখানে থাকে।",
+ "localstate": "অ্যাপের মূল ডেটা, যেমন চ্যাট, মিডিয়া ও লগইন।",
+ "workspacestorage": "প্রজেক্ট অনুযায়ী এডিটরের সেভ করা অবস্থা ও ইতিহাস।",
+ "globalstorage": "এক্সটেনশনের সেটিংস ও লগইন।",
+ "avd": "Android ইমুলেটর। মুছলে ইমুলেটর ও তার ভিতরের ডেটা হারাবে।",
+ "sdk": "Android অ্যাপ বানাতে লাগে। মুছলে আবার ডাউনলোড করতে হবে।",
+ ".gradle": "Android প্রজেক্ট বিল্ড করতে লাগে। মুছলে পরের বিল্ডে আবার ডাউনলোড হবে।",
+ ".m2": "Java প্রজেক্টের লাইব্রেরি। মুছলে আবার ডাউনলোড হবে।",
+ ".nuget": ".NET প্রজেক্টের লাইব্রেরি। মুছলে আবার ডাউনলোড হবে।",
+ ".pub-cache": "Flutter প্যাকেজ ও টুল। মুছলে আবার ডাউনলোড করতে হবে।",
+ ".ollama": "ডাউনলোড করা AI মডেল। মুছলে আবার নামাতে হবে।",
+ ".lmstudio": "ডাউনলোড করা AI মডেল ও চ্যাট।",
+ "huggingface": "ডাউনলোড করা AI মডেল। মুছলে আবার নামাতে হবে।",
+ "whisper": "ডাউনলোড করা AI মডেল। মুছলে আবার নামাতে হবে।",
+ "ms-playwright": "ব্রাউজার অটোমেশনের জন্য নামানো ব্রাউজার। মুছলে আবার নামাতে হবে।",
+ "npm": "npm দিয়ে গ্লোবালি ইনস্টল করা টুল এখানে থাকে।",
+}
+SECRET = words(".ssh .gnupg .aws .azure .kube")
+def classify(a, name, root, cat, parent, path):
+    """Signal for one folder. Anything not clearly disposable stays yellow or red."""
+    n = name.lower()
+    if cat == "reg": return sg(2, "রেজিস্ট্রি। ভুল মুছলে সফটওয়্যার বা Windows-এ সমস্যা হতে পারে।")
+    if cat == "inst": return sg(2, "সেটআপের কপি। আপডেট, রিপেয়ার বা আনইনস্টল করতে Windows-এর লাগে।")
+    if cat == "temp": return sg(0, "টেম্প ফাইল। সব সফটওয়্যার বন্ধ করে মুছুন, যেটা মুছতে দেবে না সেটা Skip করুন।")
+    if parent is not None and SIGS[parent][0] == 0: return parent
+    if cat == "cache" or cat == "data" and green(n, path.lower()):
+        return sg(0, "ক্যাশ বা লগ। সফটওয়্যারটা বন্ধ করে মুছুন, দরকার হলে নিজেই আবার বানাবে।")
+    if n in SECRET: return sg(2, "সার্ভার ও অ্যাকাউন্টের লগইন কী থাকে। মুছলে অ্যাক্সেস হারাবেন।")
+    red = parent is not None and SIGS[parent][0] == 2
+    if n == "steamapps" and not red: return sg(1, "ইনস্টল করা গেম। Steam থেকে আনইনস্টল করুন।")
+    if cat == "data" and n in KNOWN and not red: return sg(1, KNOWN[n])
+    if n.endswith((".vhdx", ".vhd", ".vdi", ".vmdk")) and not red: return sg(1, "ভার্চুয়াল ডিস্ক। মুছলে ভিতরের সব ফাইল হারাবে।")
+    if parent is not None: return parent
+    if a.kind == "sys": return app_signal(a)
+    if HARDWARE.search(a.name): return sg(2, "হার্ডওয়্যার ঠিকমতো চালাতে লাগে।")
+    if "\\common files\\" in path.lower(): return sg(2, "একাধিক সফটওয়্যার এটা ভাগ করে ব্যবহার করে।")
+    if a.kind == "left": return sg(1, "কোন সফটওয়্যারের তা জানা যায়নি। আগে খুলে দেখুন, চিনতে না পারলে রেখে দিন।")
+    if cat == "install": return sg(1, "সফটওয়্যারটা চালাতে লাগে। দরকার না হলে আনইনস্টল করুন, হাতে মুছবেন না।")
+    return sg(1, "সেটিংস, লগইন বা সেভ করা কাজ থাকতে পারে। মুছলে সেগুলো হারাবে।")
+def app_signal(a):
+    if a.kind == "sys" and "\\" in a.name: return sg(2, "Windows-এর নিজের ফোল্ডার, হাত দেবেন না।")
+    if HARDWARE.search(a.name): return sg(2, "হার্ডওয়্যার ঠিকমতো চালাতে লাগে।")
+    if a.kind == "sys": return sg(2, "Windows বা অন্য সফটওয়্যার চালাতে এটা লাগে।")
+    return sg(1, "দরকার না হলে Windows Settings > Apps থেকে আনইনস্টল করুন। ফোল্ডার ধরে মুছবেন না।")
+
+OPEN = []                     # every folder the report may open, by number
+def mark(a, x, path, root, cat, parent):
+    if not x["n"]: return
+    x["q"] = classify(a, os.path.basename(path) if cat != "reg" else "", root, cat, parent, path)
+    if cat != "reg":
+        x["x"] = len(OPEN); OPEN.append((path, bool(x.get("f"))))
+    for y in x["d"]: mark(a, y, path + "\\" + y["n"] if cat != "reg" else "", root, cat, x["q"])
+
+# ------------------------------------------------------------------ result tree
+def build():
+    OPEN.clear()
+    per = [dict() for _ in roots]              # rel -> node
+    cats = [defaultdict(int) for _ in apps]
+    def node(ri, rel, cat):
+        d = per[ri]; x = d.get(rel)
+        if x is None:
+            x = d[rel] = {"n": rel.rsplit("\\", 1)[-1] if rel else roots[ri][0], "s": 0, "c": 0, "k": cat, "d": []}
+            if rel: node(ri, rel.rsplit("\\", 1)[0] if "\\" in rel else "", roots[ri][2])["d"].append(x)
+        return x
+    for (ri, rel, cat), (s, c) in sorted(trees.items(), key=lambda t: len(t[0][1])):
+        x = node(ri, rel, cat)
+        if s > x["s"]: x["k"] = cat
+        x["s"] += s; x["c"] += c
+        cats[roots[ri][1]][cat] += s
+    for ri, rel, cat, nm, s in bigs:
+        node(ri, rel, cat)["d"].append({"n": nm, "s": s, "c": 1, "k": cat, "d": [], "f": 1})
+    def roll(x):
+        own = x["s"]; ds = x["d"]
+        filed = sum(y["s"] for y in ds if y.get("f")); nf = sum(1 for y in ds if y.get("f"))
+        for y in ds:
+            if not y.get("f"): roll(y)
+        x["s"] = own + sum(y["s"] for y in ds if not y.get("f"))
+        x["c"] += sum(y["c"] for y in ds if not y.get("f"))
+        x["o"] = [own - filed, x["c"] - sum(y["c"] for y in ds)]
+    def prune(x, lim):
+        ds = sorted(x["d"], key=lambda y: -y["s"])
+        keep = [y for y in ds if y["s"] >= lim][:40]
+        rs = x["s"] - sum(y["s"] for y in keep); rc = x["c"] - sum(y["c"] for y in keep)
+        x.pop("o", None)
+        for y in keep: prune(y, lim)
+        if keep and rs > 0: keep.append({"n": "", "s": rs, "c": rc, "k": x["k"], "d": []})
+        x["d"] = keep
+    res = []
+    per_app = defaultdict(list)
+    for ri, d in enumerate(per):
+        if "" in d:
+            x = d[""]; roll(x)
+            if roots[ri][3]: x["g"] = 1
+            x["rc"] = roots[ri][2]
+            if x["s"]: per_app[roots[ri][1]].append(x)
+    for i, l, s, c in extra:
+        per_app[i].append({"n": l, "s": s, "c": 1, "k": c, "d": [], "f": 1}); cats[i][c] += s
+    for i, a in enumerate(apps):
+        ns = per_app[i]
+        reg = {}
+        for p, s in a.reg: reg[p] = max(reg.get(p, 0), s)
+        rs = sum(reg.values())
+        if rs:
+            ns.append({"n": "Registry", "s": rs, "c": len(reg), "k": "reg",
+                       "d": [{"n": p, "s": s, "c": 1, "k": "reg", "d": [], "f": 1} for p, s in sorted(reg.items(), key=lambda t: -t[1])][:40]})
+            cats[i]["reg"] += rs
+        tot = sum(x["s"] for x in ns)
+        if a.kind != "app" and tot < (1 << 20) and (a.kind == "left" or a.name.count("\\")): continue
+        for x in ns: prune(x, max(256 << 10, tot // 400)) if x["k"] != "reg" else None
+        ns.sort(key=lambda x: -x["s"])
+        for x in ns: mark(a, x, x["n"], x["n"], x.pop("rc", x["k"]), None)
+        go = next((x["x"] for x in ns if x["k"] == "install" and "x" in x), next((x["x"] for x in ns if "x" in x), -1))
+        res.append({"u": i, "q": ns[0]["q"] if a.kind == "left" and ns else app_signal(a), "x": go, "n": a.name, "v": a.ver, "p": a.pub, "t": a.kind, "r": a.rep, "s": tot, "k": dict(cats[i]), "d": ns, "i": a.note, "w": a.date})
+    res.sort(key=lambda x: -x["s"])
+    return res
+
+def human(b):
+    for u in ("B", "KB", "MB", "GB"):
+        if b < 1024: return "%.*f %s" % (0 if u in "BKB" else 1 if u == "MB" else 2, b, u)
+        b /= 1024
+    return "%.2f TB" % b
+
+META = {}
+def pack_data(res):
+    return json.dumps(dict(META, apps=res, files=stats["files"], denied=stats["denied"], sig=SIGS, when=time.strftime("%d-%m-%Y %H:%M")),
+                      separators=(",", ":")).replace("<", "\\u003c")
+def page(res): return HTML.replace("/*DATA*/null", pack_data(res))
+def save(html):
+    for d in (os.path.dirname(SELF), env.get("TEMP", ".")):
+        try:
+            out = j(d, "App_Size_Report.html")
+            with open(out, "w", encoding="utf-8") as f: f.write(html)
+            return out
+        except OSError: pass
+
+# ------------------------------------------------------------------ cleaning (only green folders, only on request)
+DAY = 86400
+OWN = os.path.dirname(sys.executable).lower()
+def targets():
+    """Green folders by app number: caches and logs found by the scan, and temp folders."""
+    t = defaultdict(list)
+    for p, ai, cat, _ in roots:
+        if cat in ("cache", "temp"): t[ai].append((p, cat))
+    for ri, p in greens: t[roots[ri][1]].append((p, "cache"))
+    return {ai: [x for x in l if allowed(*x)] for ai, l in t.items()}
+
+def allowed(p, cat):
+    """Second, independent check made again right before deleting."""
+    l = os.path.normpath(p).lower(); b = os.path.basename(l)
+    temps = [j(WIN, "Temp").lower()] + [j(h, r"AppData\Local\Temp").lower() for _, h in USERS]
+    if cat == "temp": return any(l == t or l.startswith(t + "\\") for t in temps)
+    homes = [h.lower() for _, h in USERS]
+    inside = l.startswith(PD.lower() + "\\") or any(l.startswith(h + "\\appdata\\") or l.startswith(h + "\\.") for h in homes)
+    return cat == "cache" and inside and l not in BASES and green(b, l) and not any(x in l.split("\\") for x in SECRET)
+
+_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_k32.CreateFileW.restype = ctypes.c_void_p
+_k32.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p]
+_k32.CloseHandle.argtypes = [ctypes.c_void_p]
+_k32.GetFinalPathNameByHandleW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_ulong, ctypes.c_ulong]
+def hold(p):
+    """Open a folder so nobody can swap it for a link while we work in it. None if it is a link or not where it claims to be."""
+    h = _k32.CreateFileW(p, 0x81, 3, None, 3, 0x02200000, None)
+    if h in (None, ctypes.c_void_p(-1).value): return None
+    b = ctypes.create_unicode_buffer(33000)
+    n = _k32.GetFinalPathNameByHandleW(h, b, 33000, 0)
+    if not n or b.value.lower() != p.lower() or os.lstat(p).st_file_attributes & 0x400:
+        _k32.CloseHandle(h); return None
+    return h
+
+def sweep(p, temp, dry, st):
+    """Delete the files inside p (p itself stays). st: bytes, files, skipped."""
+    h = hold(p)
+    if h is None: st[2] += 1; return
+    try:
+        try:
+            with os.scandir(p) as it: es = list(it)
+        except OSError: st[2] += 1; return
+        now = time.time()
+        for e in es:
+            try:
+                s = e.stat(follow_symlinks=False); at = s.st_file_attributes
+                if at & 0x401400: continue                          # links and cloud files are never touched
+                fresh = temp and now - max(s.st_mtime, s.st_ctime) < DAY
+                if at & 0x10:
+                    if e.path[4:].lower() in owned: continue
+                    sweep(e.path, temp, dry, st)
+                    if not dry and not fresh:
+                        try: os.rmdir(e.path)
+                        except OSError: pass                        # not empty: something was kept
+                    continue
+                if fresh: continue
+                z = s.st_size
+                if at & 0xA00 and z: z = _w["real_size"](e.path, z)
+                z = (z + 4095) & ~4095
+                if not dry:
+                    try: os.remove(e.path)
+                    except PermissionError:
+                        if not at & 1: raise
+                        os.chmod(e.path, 0o666); os.remove(e.path)
+                st[0] += z; st[1] += 1
+            except FileNotFoundError: pass
+            except OSError: st[2] += 1                              # in use: leave it
+    finally: _k32.CloseHandle(h)
+
+def running():
+    """Numbers of the apps that are open right now."""
+    ids = (ctypes.c_ulong * 8192)(); n = ctypes.c_ulong(); r = set(); ex = set()
+    _k32.OpenProcess.restype = ctypes.c_void_p
+    _k32.QueryFullProcessImageNameW.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_wchar_p, ctypes.c_void_p]
+    if not _k32.K32EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(n)): return r
+    for pid in ids[:n.value // 4]:
+        h = _k32.OpenProcess(0x1000, 0, pid) if pid and pid != os.getpid() else None
+        if not h: continue
+        b = ctypes.create_unicode_buffer(1024); c = ctypes.c_ulong(1024)
+        if _k32.QueryFullProcessImageNameW(h, 0, b, ctypes.byref(c)): ex.add(b.value.lower())
+        _k32.CloseHandle(h)
+    for x in ex:
+        if x.startswith(OWN + "\\") or x == SELF.lower(): continue
+        d = os.path.dirname(x)
+        while len(d) > 3:
+            if d in owned:
+                if owned[d] >= 0: r.add(roots[owned[d]][1])
+                break
+            d = os.path.dirname(d)
+        if not x.startswith(winl): r.update(idmap.get(comp(os.path.splitext(os.path.basename(x))[0]), ()))
+    return r
+
+def free_space():
+    f = ctypes.c_ulonglong()
+    ctypes.windll.kernel32.GetDiskFreeSpaceExW(WIN[:3], ctypes.byref(f), None, None)
+    return f.value
+
+def in_parallel(jobs, fn):
+    q = deque(jobs); lk = threading.Lock()
+    def run():
+        while True:
+            with lk:
+                if not q: return
+                x = q.popleft()
+            try: fn(x)
+            except Exception: pass
+    th = [threading.Thread(target=run, daemon=True) for _ in range(min(8, len(q)) or 1)]
+    for t in th: t.start()
+    for t in th: t.join()
+
+def plan():
+    t = targets(); st = {ai: [0, 0, 0] for ai in t}; run = running(); lk = threading.Lock()
+    def one(x):
+        s = [0, 0, 0]; sweep("\\\\?\\" + x[1][0], x[1][1] == "temp", True, s)
+        with lk:
+            for i in range(3): st[x[0]][i] += s[i]
+    in_parallel([(ai, x) for ai, l in t.items() for x in l], one)
+    r = [{"u": ai, "n": apps[ai].name, "z": s[0], "c": s[1], "run": ai in run} for ai, s in st.items() if s[0] >= 1 << 20]
+    return {"items": sorted(r, key=lambda x: -x["z"]), "free": free_space()}
+
+CLEAN = {"state": "idle"}
+_clean = threading.Lock()
+def clean_run(want):
+    try:
+        t = targets(); run = running(); per = {}; before = free_space()
+        for ai in want:
+            if ai in t: per[ai] = {"n": apps[ai].name, "z": 0, "c": 0, "s": 0, "run": ai in run}
+        CLEAN.update(items=per, before=before)
+        def one(x):
+            ai, (p, cat) = x; s = [0, 0, 0]
+            if not allowed(p, cat): return
+            top = threading.Event()
+            def tick():
+                while not top.wait(.25): live[id(s)] = s[0]
+            live[id(s)] = 0; threading.Thread(target=tick, daemon=True).start()
+            try: sweep("\\\\?\\" + p, cat == "temp", False, s)
+            finally:
+                top.set()
+                with _clean:
+                    live.pop(id(s), None); d = per[ai]; d["z"] += s[0]; d["c"] += s[1]; d["s"] += s[2]
+        live = CLEAN["live"] = {}
+        in_parallel([(ai, x) for ai in per if not per[ai]["run"] for x in t[ai]], one)
+        CLEAN.update(state="rescan", after=free_space())
+        scan_all(); res = build(); CLEAN["data"] = pack_data(res); save(page(res))
+        CLEAN["state"] = "done"
+    except Exception as e:
+        CLEAN.update(state="error", msg=str(e)[:200])
+def progress():
+    p = list(CLEAN.get("items", {}).values())
+    return {"state": CLEAN["state"], "z": sum(x["z"] for x in p) + sum(list(CLEAN.get("live", {}).values())), "items": p,
+            "before": CLEAN.get("before", 0), "after": CLEAN.get("after", 0)}
+
+def main():
+    try: sys.stdout.reconfigure(errors="replace")
+    except Exception: pass
+    args = sys.argv[1:]
+    adm = is_admin()
+    if not adm and not {"--elevated", "--no-admin"} & set(args):
+        print("\n  Asking for administrator permission...")
+        if elevate(): return
+        print("  Permission not given. Continuing without it; some folders will stay hidden.")
+    print("\n  PROGOTIFY STORAGE CHOR FINDER - finds which program really eats your disk")
+    print("  (scanning only looks; nothing is deleted unless you choose it in the report)")
+    print("  By progotify.com - free for everyone, not for sale\n")
+    enable_backup_privilege()
+    U = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+    add_uninstall(HKLM, U, winreg.KEY_WOW64_64KEY, "HKLM")
+    add_uninstall(HKLM, U, winreg.KEY_WOW64_32KEY, "HKLM (32-bit)")
+    for sid, _ in USERS:
+        if sid: add_uninstall(HKU, sid + "\\" + U, 0, "HKU")
+    for sid, h in USERS: add_store(sid, h)
+    install_roots()
+    build_ids()
+    print("  %d installed programs found" % len(apps))
+    rt = threading.Thread(target=reg_all, daemon=True)
+    windows_installer()
+    assign_guid(j(PD, "Package Cache"), r"ProgramData\Package Cache")
+    for p in PF:
+        nm = os.path.basename(p) if p[0].upper() == WIN[0].upper() else p
+        s = j(p, "InstallShield Installation Information")
+        if isdir(s): assign_guid(s, nm + r"\InstallShield Installation Information")
+        assign("I", p, "install", nm)
+        assign("I", j(p, "Common Files"), "install", nm + r"\Common Files")
+    assign("P", PD, "data", "ProgramData")
+    many = len(USERS) > 1
+    for _, h in USERS:
+        u = os.path.basename(h) + ": " if many else ""
+        L = j(h, r"AppData\Local")
+        assign("I", j(L, "Programs"), "install", u + r"AppData\Local\Programs")
+        assign("L", L, "data", u + r"AppData\Local")
+        assign("R", j(h, r"AppData\Roaming"), "data", u + r"AppData\Roaming")
+        assign("W", j(h, r"AppData\LocalLow"), "data", u + r"AppData\LocalLow")
+        assign("H", h, "data", u + "Home")
+        for t, lab in ((j(L, "Temp"), u + r"AppData\Local\Temp"),):
+            if isdir(t): assign("T", t, "temp", lab, keep_orphans=False); orphan(lab, t, "temp")
+        if isdir(j(L, "Packages")): orphan(u + r"AppData\Local\Packages", j(L, "Packages"), "data", "sys")
+        assign_guid(j(L, "Package Cache"), u + r"AppData\Local\Package Cache")
+    t = j(WIN, "Temp")
+    if isdir(t): assign("T", t, "temp", r"Windows\Temp", keep_orphans=False); orphan(r"Windows\Temp", t, "temp")
+    here = os.path.dirname(sys.executable)      # do not count this tool's own unpacked files
+    if os.path.basename(here).startswith("Progotify-"): owned[here.lower()] = -1
+    rt.start()
+    scan_all()
+    rt.join(6)
+    res = build()
+    secs = time.perf_counter() - T0
+    META.update(secs=round(secs, 1), admin=adm, pc=env.get("COMPUTERNAME", ""))
+    html = page(res)
+    out = save(html)
+    print("  Done in %.1f seconds\n" % secs)
+    print("  %-40s %10s   %s" % ("PROGRAM", "REAL SIZE", "WINDOWS SAYS"))
+    print("  " + "-" * 66)
+    for a in [a for a in res if a["t"] == "app"][:15]:
+        print("  %-40s %10s   %s" % (a["n"][:40], human(a["s"]), human(a["r"]) if a["r"] else "-"))
+    if out: print("\n  Report saved: " + out)
+    if "--no-open" in args and "--serve" not in args: return
+    url = serve(html)
+    if url and "--serve" in args: print("  URL " + url, flush=True)
+    else: subprocess.Popen([j(WIN, "explorer.exe"), url or out])   # explorer opens the browser without admin rights
+    if not url: return
+    release_console()
+    # a small silent helper stays only while the report is open in the browser, for the "open folder" buttons
+    PAGE["seen"].wait(90)
+    while PAGE["open"] or CLEAN["state"] in ("run", "rescan") or time.monotonic() - PAGE["left"] < 12: time.sleep(1)
+
+PAGE = {"open": 0, "left": time.monotonic(), "seen": threading.Event()}
+def release_console():
+    """Tell the launcher to close the black window and let go of it here too."""
+    h = os.environ.get("PROGOTIFY_EVENT")
+    if not h: return
+    k = ctypes.WinDLL("kernel32"); k.SetEvent.argtypes = [ctypes.c_void_p]
+    sys.stdout.flush()
+    sys.stdout = sys.stderr = open(os.devnull, "w")
+    k.SetEvent(int(h)); k.FreeConsole()
+
+def serve(html):
+    """Tiny page server for this PC only, so the report's buttons can open folders in Explorer.
+    It can do nothing else: only folders listed in the report, only with the secret address."""
+    try:
+        import socket
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(16)
+    except Exception: return None
+    host = "127.0.0.1:%d" % s.getsockname()[1]; key = "/" + os.urandom(16).hex() + "/"
+    body = [html.encode("utf-8")]
+    lock = threading.Lock()
+    def page_now():
+        return HTML.replace("/*DATA*/null", CLEAN["data"]).encode("utf-8") if CLEAN.get("data") else body[0]
+    def one(c):
+        try:
+            c.settimeout(5); b = b""
+            while b"\r\n\r\n" not in b and len(b) < 16384:
+                d = c.recv(4096)
+                if not d: return
+                b += d
+            ls = b.split(b"\r\n\r\n")[0].decode("latin-1").split("\r\n")
+            verb, path = ls[0].split(" ")[:2]
+            hd = {k.strip().lower(): v.strip() for k, _, v in (l.partition(":") for l in ls[1:])}
+            code, out = "404 Not Found", b""
+            if hd.get("host") == host and path.startswith(key):
+                rest = path[len(key):]
+                if verb == "GET" and not rest: code, out = "200 OK", page_now()
+                elif verb == "GET" and rest == "live":          # stays connected while the page is open
+                    c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\nretry: 2000\n\n")
+                    with lock: PAGE["open"] += 1
+                    PAGE["seen"].set(); c.settimeout(None)
+                    try:
+                        while c.recv(1024): pass
+                    finally:
+                        with lock: PAGE["open"] -= 1; PAGE["left"] = time.monotonic()
+                    return
+                elif verb == "GET" and rest == "plan": code, out = "200 OK", json.dumps(plan()).encode()
+                elif verb == "GET" and rest == "progress": code, out = "200 OK", json.dumps(progress()).encode()
+                elif verb == "GET" and rest == "data": code, out = "200 OK", (CLEAN.get("data") or "null").encode()
+                elif verb == "POST" and hd.get("origin") == "http://" + host and re.fullmatch(r"clean/\d{1,6}(,\d{1,6}){0,2000}", rest):
+                    with _clean:
+                        busy = CLEAN["state"] in ("run", "rescan")
+                        if not busy: CLEAN.clear(); CLEAN["state"] = "run"
+                    if busy: code = "409 Conflict"
+                    else:
+                        threading.Thread(target=clean_run, args=({int(x) for x in rest[6:].split(",")},)).start(); code = "204 No Content"
+                elif verb == "POST" and hd.get("origin") == "http://" + host and re.fullmatch(r"open/\d{1,7}", rest) and int(rest[5:]) < len(OPEN):
+                    p, f = OPEN[int(rest[5:])]
+                    if f and os.path.isfile(p): cmd = '"%s" /select,"%s"' % (j(WIN, "explorer.exe"), p)
+                    elif isdir(p): cmd = '"%s" "%s"' % (j(WIN, "explorer.exe"), p)
+                    else: cmd = ""
+                    if cmd: subprocess.Popen(cmd); code = "204 No Content"
+                    else: code = "410 Gone"
+            c.sendall(("HTTP/1.1 %s\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\nCache-Control: no-store\r\n"
+                       "Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nConnection: close\r\n\r\n" % (code, len(out))).encode() + out)
+        except Exception: pass
+        finally: c.close()
+    def loop():
+        while True:
+            try: c, _ = s.accept()
+            except OSError: return
+            threading.Thread(target=one, args=(c,), daemon=True).start()
+    threading.Thread(target=loop, daemon=True).start()
+    return "http://" + host + key
+
+try:
+    main()
+except KeyboardInterrupt:
+    pass
+except Exception:
+    import traceback
+    print(); traceback.print_exc()
+    input("\n  Something went wrong. Please send a screenshot of this window. Press Enter to close ")
