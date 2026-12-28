@@ -20,16 +20,17 @@
 - **Diagram and folder tree** you can click through, with a button that opens any folder in File Explorer.
 - **Safety signals with a reason:** green (safe to delete), yellow (think first), red (leave alone).
 - **One-click clean:** deletes only green items, after showing a list, then tells you how much space was freed.
+- **Its own window**, so your browser can stay closed while its cache is cleaned. Open apps are listed with the program that is running and a button to close them.
 - **Orphaned folders** left behind by programs you removed.
 - **One file of about 3 MB.** Nothing to install, no Python needed, works offline and sends nothing anywhere.
 
 ## Use
 
-Download `Progotify-Storage-Chor-Finder.exe` from [Releases](https://github.com/Munadil24/progotify-storage-chor-finder/releases/latest) and double-click it. Needs 64-bit Windows 10 or 11. The file is not code-signed yet, so Windows may show "Unknown publisher"; choose **More info → Run anyway**, or build it yourself.
+Download `Progotify-Storage-Chor-Finder.exe` from [Releases](https://github.com/Munadil24/progotify-storage-chor-finder/releases/latest) and double-click it. Needs 64-bit Windows 10 or 11. The window uses WebView2, which comes with Windows; without it the report opens in your browser. The file is not code-signed yet, so Windows may show "Unknown publisher"; choose **More info → Run anyway**, or build it yourself.
 
 ## How cleaning stays safe
 
-It rechecks every folder right before deleting, keeps the folder itself, skips running programs, open files and temp files from the last 24 hours, and never follows links or touches cloud-only files. **Deleted files cannot be recovered.** Signals are based on folder names and types, so back up anything important.
+It rechecks every folder right before deleting, keeps the folder itself, skips open apps, files in use and temp files from the last 24 hours, and never follows links or touches cloud-only files. **Deleted files cannot be recovered.** Signals are based on folder names and types, so back up anything important.
 
 ## Limits
 

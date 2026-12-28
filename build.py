@@ -16,6 +16,9 @@ PY_URL = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.z
 PY_SHA256 = "4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3"
 PY_FILES = ["python.exe", "python312.dll", "python312._pth", "vcruntime140.dll", "_ctypes.pyd", "_socket.pyd", "select.pyd",
             "libffi-8.dll", "LICENSE.txt"]
+WV_URL = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4443.33/microsoft.web.webview2.1.0.4443.33.nupkg"
+WV_SHA256 = "a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b"
+MAX_SIZE = 5_000_000                        # the .exe must stay below 5 MB
 # the only standard-library modules the tool uses
 PY_MODULES = set("""_weakrefset collections collections.abc contextlib copyreg ctypes ctypes._endian ctypes.util ctypes.wintypes enum fnmatch
  functools importlib importlib._abc importlib._bootstrap importlib._bootstrap_external json json.decoder json.encoder json.scanner keyword
@@ -48,28 +51,34 @@ def script():
     return s
 
 
-def runtime():
-    """A small part of the official Python for Windows, packed for the .exe."""
-    z = WORK / "python-embed.zip"
-    if not z.exists():
-        print("downloading", PY_URL)
-        with urllib.request.urlopen(PY_URL) as r: z.write_bytes(r.read())
-    if hashlib.sha256(z.read_bytes()).hexdigest() != PY_SHA256:
-        z.unlink(); sys.exit("Python download does not match its expected SHA-256")
-    src = zipfile.ZipFile(z); lib = zipfile.ZipFile(io.BytesIO(src.read("python312.zip"))); out = io.BytesIO()
+def fetch(name, url, sha256):
+    f = WORK / name
+    if not f.exists():
+        print("downloading", url)
+        with urllib.request.urlopen(url) as r: f.write_bytes(r.read())
+    if hashlib.sha256(f.read_bytes()).hexdigest() != sha256:
+        f.unlink(); sys.exit(f"{name} does not match its expected SHA-256")
+    return zipfile.ZipFile(f)
+
+
+def runtime(webview):
+    """A small part of the official Python for Windows, and the WebView2 loader, packed for the .exe."""
+    src = fetch("python-embed.zip", PY_URL, PY_SHA256)
+    lib = zipfile.ZipFile(io.BytesIO(src.read("python312.zip"))); out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as o:
         for i in sorted(lib.namelist()):
             m = re.sub(r"(/__init__)?\.pyc$", "", i).replace("/", ".")
             if m in PY_MODULES or m.startswith("encodings") and not SKIP_CODECS.search(m):
                 o.writestr(zipfile.ZipInfo(i, (2020, 1, 1, 0, 0, 0)), lib.read(i))
-    files = [(n, src.read(n)) for n in PY_FILES] + [("python312.zip", out.getvalue())]
+    files = [(n, src.read(n)) for n in PY_FILES] + [("python312.zip", out.getvalue()),
+        ("WebView2Loader.dll", webview.read("build/native/x64/WebView2Loader.dll")), ("WebView2-LICENSE.txt", webview.read("LICENSE.txt"))]
     raw = b"".join(struct.pack("<I", len(n)) + n.encode() + struct.pack("<I", len(d)) + d for n, d in files)
     c = lzma.compress(raw, format=lzma.FORMAT_ALONE, filters=[{"id": lzma.FILTER_LZMA1, "preset": 9 | lzma.PRESET_EXTREME, "dict_size": 16 << 20}])
     return c[:5] + struct.pack("<Q", len(raw)) + c[13:]
 
 
 def tool(name):
-    for t in ("x86_64-w64-mingw32-" + name, name):
+    for t in ("x86_64-w64-mingw32-" + name,) + ((name,) if os.name == "nt" else ()):
         if shutil.which(t): return t
     sys.exit(f"{name} not found. Install MinGW-w64, or use: python build.py --bat")
 
@@ -82,12 +91,18 @@ def main():
     print("built", bat.relative_to(ROOT))
     if "--bat" in sys.argv: return
     (WORK / "payload.bin").write_bytes(MARK + b"\n" + s.encode() + b"\n" + MARK)
-    (WORK / "runtime.bin").write_bytes(runtime())
+    wv = fetch("webview2.zip", WV_URL, WV_SHA256)
+    (WORK / "WebView2.h").write_bytes(wv.read("build/native/include/WebView2.h"))
+    if os.name != "nt": (WORK / "EventToken.h").write_text("#include <eventtoken.h>\n")      # file names differ in case only
+    (WORK / "runtime.bin").write_bytes(runtime(wv))
     for f in (SRC / "app.rc", SRC / "app.manifest", ASSETS / "icon.ico"): shutil.copy(f, WORK)
     exe = DIST / (NAME + ".exe"); lz = ROOT / "third_party" / "lzma"
     subprocess.run([tool("windres"), "app.rc", "-O", "coff", "-o", "app.res"], cwd=WORK, check=True)
-    subprocess.run([tool("gcc"), "-municode", "-Os", "-s", "-static", "-o", str(exe), str(SRC / "launcher.c"), str(lz / "LzmaDec.c"),
-                    "-I" + str(lz), "app.res", "-lshell32"], cwd=WORK, check=True)
+    run = lambda *a: subprocess.run([str(x) for x in a], cwd=WORK, check=True)
+    run(tool("gcc"), "-municode", "-Os", "-c", SRC / "launcher.c", lz / "LzmaDec.c", f"-I{lz}")
+    run(tool("g++"), "-Os", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics", "-c", SRC / "window.cpp", "-I.")
+    run(tool("g++"), "-municode", "-s", "-static", "-o", exe, "launcher.o", "window.o", "LzmaDec.o", "app.res", "-lshell32", "-lole32", "-luuid", "-lgdi32", "-ladvapi32")
+    if exe.stat().st_size >= MAX_SIZE: sys.exit(f"{exe.name} is {exe.stat().st_size / 1e6:.2f} MB, the limit is {MAX_SIZE / 1e6:.0f} MB")
     print("built", exe.relative_to(ROOT), f"{exe.stat().st_size / 1e6:.2f} MB")
 
 
