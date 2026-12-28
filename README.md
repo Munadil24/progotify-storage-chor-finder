@@ -9,7 +9,11 @@
 [![Build and test](https://github.com/Munadil24/progotify-storage-chor-finder/actions/workflows/build.yml/badge.svg)](https://github.com/Munadil24/progotify-storage-chor-finder/actions/workflows/build.yml)
 [![Free, not for sale](https://img.shields.io/badge/free-not_for_sale-b8f135.svg)](LICENSE)
 
-<a href="https://github.com/Munadil24/progotify-storage-chor-finder/releases/latest/download/Progotify-Storage-Chor-Finder.exe"><img src="docs/images/download-bn.png" height="96" alt="এক ক্লিকে ডাউনলোড করুন"></a>
+<details>
+<summary><a href="https://github.com/Munadil24/progotify-storage-chor-finder/releases/latest/download/Progotify-Storage-Chor-Finder.exe"><img src="docs/images/download-bn.png" height="80" alt="এক ক্লিকে ডাউনলোড করুন"></a> <img src="docs/images/coffee.png" height="80" alt="Buy me a coffee"></summary>
+<br>
+<img src="docs/images/bkash-qr.png" width="330" alt="বিকাশ QR কোড, 01303780465">
+</details>
 
 [সব ভার্সন](https://github.com/Munadil24/progotify-storage-chor-finder/releases) · [English](README.en.md)
 
@@ -30,6 +34,7 @@ Windows-এর আনইনস্টল তালিকায় কোনো �
 - **ফোল্ডার খোলার বাটন:** এক ক্লিকে File Explorer-এ সেই ফোল্ডার খোলে।
 - **নিরাপত্তা সিগন্যাল:** কোনটা মোছা যায় আর কোনটা যায় না, কারণসহ।
 - **এক ক্লিকে খালি:** সবুজ সিগন্যালের সব ফাইল একসাথে মোছে, শেষে দেখায় কত জায়গা খালি হলো।
+- **রিফ্রেশ:** হাতে কিছু মুছলে বা আনইনস্টল করলে টুল বন্ধ না করেই এক ক্লিকে নতুন হিসাব। নিজে থেকে কখনো স্ক্যান করে না, শুধু চাপলে।
 - **ফেলে যাওয়া ফোল্ডার:** আগে আনইনস্টল করা সফটওয়্যারের পড়ে থাকা ফোল্ডার আলাদা করে দেখায়।
 - **দ্রুত:** পুরো ড্রাইভ না ঘেঁটে শুধু সফটওয়্যারের জায়গাগুলো একসাথে স্ক্যান করে।
 - **কিছু ইনস্টল করতে হয় না:** একটাই ফাইল, প্রায় ৩ MB। Python-ও আলাদা লাগে না।

@@ -5,7 +5,11 @@
 
 **Finds out how much disk space each Windows program really uses, and can clear caches and temp files in one click.**
 
-<a href="https://github.com/Munadil24/progotify-storage-chor-finder/releases/latest/download/Progotify-Storage-Chor-Finder.exe"><img src="docs/images/download-en.png" height="96" alt="Download for Windows"></a>
+<details>
+<summary><a href="https://github.com/Munadil24/progotify-storage-chor-finder/releases/latest/download/Progotify-Storage-Chor-Finder.exe"><img src="docs/images/download-en.png" height="80" alt="Download for Windows"></a> <img src="docs/images/coffee.png" height="80" alt="Buy me a coffee"></summary>
+<br>
+<img src="docs/images/bkash-qr.png" width="330" alt="bKash QR code, 01303780465">
+</details>
 
 [All versions](https://github.com/Munadil24/progotify-storage-chor-finder/releases) · [বাংলা](README.md)
 </div>
@@ -21,6 +25,7 @@
 - **Safety signals with a reason:** green (safe to delete), yellow (think first), red (leave alone).
 - **One-click clean:** deletes only green items, after showing a list, then tells you how much space was freed.
 - **Its own window**, so your browser can stay closed while its cache is cleaned. Open apps are listed with the program that is running and a button to close them.
+- **Refresh button:** measures everything again after you delete or uninstall something by hand. It scans only when you press it.
 - **Orphaned folders** left behind by programs you removed.
 - **One file of about 3 MB.** Nothing to install, no Python needed, works offline and sends nothing anywhere.
 
