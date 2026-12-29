@@ -21,6 +21,11 @@ static string app(const string &json, const string &name) {          // the part
     size_t i = json.find("\"n\":\"" + name + "\",\"v\""); if (i == string::npos) return "";
     size_t a = json.rfind("{\"u\":", i), b = json.find("{\"u\":", i); return json.substr(a, b == string::npos ? b : b - a);
 }
+static bool size(const string &a, const string &key, double mb) {     // file systems round differently, so nearly right is right
+    size_t i = a.find("\"" + key + "\":"); double v = i == string::npos ? -1 : atof(a.c_str() + i + key.size() + 3) / (1 << 20);
+    if (v > mb - .2 && v < mb + .2) return true;
+    printf("  %s is %.3f MB, expected %.3f\n%s\n", key.c_str(), v, mb, a.c_str()); return false;
+}
 int main() {
     char t[] = "/tmp/chorXXXXXX", r[PATH_MAX]; H = realpath(mkdtemp(t), r);
     std::vector<Proc> open; std::vector<int> stopped; string shown;
@@ -58,26 +63,26 @@ int main() {
     link((H + "/.vscode/extensions/big").c_str(), (H + "/.vscode/extensions/same").c_str());
     CHECK(e.handle("GET", "data", "").status == 409); e.first(); Answer d = e.handle("GET", "data", ""); CHECK(d.status == 200); string j = d.body;
     string c = app(j, "Google Chrome"), v = app(j, "Visual Studio Code"), z = app(j, "Zorbit Player");
-    CHECK(in(c, "\"r\":2097152") && in(c, "\"s\":15728640") && in(c, "\"cache\":10485760"));
-    CHECK(in(v, "Application Support/Code") && in(v, ".vscode") && in(v, "ShipIt") && in(v, "\"s\":47185920"));
-    CHECK(in(z, "\"cache\":5242880") && in(z, "\"s\":9437184")); CHECK(in(app(j, "Notes Plus"), "odd.shared.name")); CHECK(in(app(j, "Xcode"), "Library/Developer"));
-    CHECK(in(app(j, "Gone App"), "\"t\":\"left\"")); CHECK(in(app(j, "npm"), "\"cache\":3145728")); CHECK(in(app(j, "macOS"), "com.apple.Safari") && !in(app(j, "macOS"), "\"cache\":"));
+    CHECK(size(c, "r", 2) && size(c.substr(c.find("\"r\":")), "s", 15) && size(c, "cache", 10));
+    CHECK(in(v, "Application Support/Code") && in(v, ".vscode") && in(v, "ShipIt") && size(v.substr(v.find("\"r\":")), "s", 45));
+    CHECK(size(z, "cache", 5) && size(z.substr(z.find("\"r\":")), "s", 9)); CHECK(in(app(j, "Notes Plus"), "odd.shared.name")); CHECK(in(app(j, "Xcode"), "Library/Developer"));
+    CHECK(in(app(j, "Gone App"), "\"t\":\"left\"")); CHECK(size(app(j, "npm"), "cache", 3)); CHECK(in(app(j, "macOS"), "com.apple.Safari") && !in(app(j, "macOS"), "\"cache\":"));
     CHECK(!in(j, "progotify.test") && !in(j, "thesis")); CHECK(in(j, "\"os\":\"mac\""));
 
     // the requests of the page
     auto id = [&](const string &n) { string x = app(e.handle("GET", "data", "").body, n); return x.substr(5, x.find(',') - 5); }; auto gen = [&] { string x = e.handle("GET", "data", "").body; size_t i = x.find("\"gen\":") + 6; return x.substr(i, x.find(',', i) - i); };
     auto wait = [&] { for (int i = 0; i < 400; i++) { string x = e.handle("GET", "progress", "").body; if (in(x, "\"state\":\"done\"") || in(x, "error")) return x; usleep(25000); } return string("timeout"); };
-    string g = gen(), chrome = id("Google Chrome"), zor = id("Zorbit Player"); string pl = e.handle("GET", "plan", g).body; CHECK(in(pl, "\"z\":10485760") && !in(pl, "macOS") && !in(pl, "Gone App"));
+    string g = gen(), chrome = id("Google Chrome"), zor = id("Zorbit Player"); string pl = e.handle("GET", "plan", g).body; CHECK(size(pl, "z", 10) && !in(pl, "macOS") && !in(pl, "Gone App"));
     CHECK(e.handle("POST", "clean/" + chrome, "999").status == 409); CHECK(e.handle("GET", "clean/" + chrome, g).status == 404); CHECK(e.handle("POST", "clean/x", g).status == 404); CHECK(e.handle("POST", "clean/", g).status == 404); CHECK(e.handle("POST", "nothing", g).status == 404);
     CHECK(e.handle("POST", "open/0", g).status == 204 && !shown.empty()); CHECK(e.handle("POST", "open/0", "999").status == 409); CHECK(e.handle("POST", "open/99999", g).status == 404);
     open = {{42, H + "/Applications/Zorbit Player.app/Contents/MacOS/Zorbit Player", true}}; CHECK(in(e.handle("GET", "running", g).body, "\"" + zor + "\":{\"exe\":[\"Zorbit Player\"],\"win\":true}"));
-    CHECK(e.handle("POST", "clean/" + chrome + "," + zor, g).status == 204); string x = wait(); CHECK(in(x, "done") && in(x, "\"z\":10485760") && in(x, "\"run\":true"));
+    CHECK(e.handle("POST", "clean/" + chrome + "," + zor, g).status == 204); string x = wait(); CHECK(in(x, "done") && size(x, "z", 10) && in(x, "\"run\":true"));
     CHECK(has("Library/Application Support/Google/Chrome/Default/Bookmarks") && !has("Library/Caches/Google/Chrome/Default") && has("Library/Caches/Google/Chrome") && !has("Library/Application Support/Google/Chrome/Default/Code Cache/js"));
     CHECK(has("Library/Containers/com.zorbit.player.helper/Data/Library/Caches/q")); CHECK(has("Library/Caches/com.apple.Safari/w")); CHECK(has(".ssh/id") && has("Documents/thesis"));
-    CHECK(gen() != g); g = gen(); CHECK(in(app(e.handle("GET", "data", "").body, "Google Chrome"), "\"s\":5242880"));
+    CHECK(gen() != g); g = gen(); CHECK(size(app(e.handle("GET", "data", "").body, "Google Chrome").substr(app(e.handle("GET", "data", "").body, "Google Chrome").find("\"r\":")), "s", 5));
     CHECK(in(e.handle("POST", "close/" + id("Zorbit Player"), g).body, "false") && stopped.empty()); CHECK(in(e.handle("POST", "kill/" + id("Zorbit Player"), g).body, "true") && stopped.size() == 1);
     apps.erase(apps.begin() + 2); put("Library/Application Support/Code/User/more", 5); CHECK(e.handle("POST", "refresh", "").status == 204); CHECK(in(wait(), "done")); j = e.handle("GET", "data", "").body;
-    CHECK(app(j, "Zorbit Player").empty() && in(app(j, "Visual Studio Code"), "\"s\":52428800"));
+    CHECK(app(j, "Zorbit Player").empty() && size(app(j, "Visual Studio Code").substr(app(j, "Visual Studio Code").find("\"r\":")), "s", 50));
     if (system(("rm -rf '" + H + "'").c_str())) return 1;
     printf("%d checks, %d failed\n", done, bad); return bad ? 1 : 0;
 }
