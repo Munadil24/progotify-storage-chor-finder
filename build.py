@@ -2,10 +2,11 @@
 
     python build.py            dist/Progotify-Storage-Chor-Finder.exe  and  dist/storage_chor_finder.bat
     python build.py --bat      only the .bat (needs no compiler; runs with a Python that is already installed)
+    python3 build.py --mac     dist/Progotify-Storage-Chor-Finder-Mac.dmg (on a Mac with the Xcode command line tools)
 
 The .exe needs a MinGW-w64 compiler (gcc + windres). It works on Windows and on Linux.
 """
-import base64, hashlib, io, lzma, os, pathlib, re, shutil, struct, subprocess, sys, urllib.request, zipfile
+import base64, hashlib, io, lzma, os, pathlib, plistlib, re, shutil, struct, subprocess, sys, time, urllib.request, zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent
 SRC, ASSETS, WORK, DIST = ROOT / "src", ROOT / "assets", ROOT / "build", ROOT / "dist"
@@ -18,7 +19,8 @@ PY_FILES = ["python.exe", "python312.dll", "python312._pth", "vcruntime140.dll",
             "libffi-8.dll", "LICENSE.txt"]
 WV_URL = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4443.33/microsoft.web.webview2.1.0.4443.33.nupkg"
 WV_SHA256 = "a570cb0767db31c525040c4f889aa32cedbd71ff92d5fc2e0e98b85f9530d44b"
-MAX_SIZE = 5_000_000                        # the .exe must stay below 5 MB
+MAX_SIZE = 5_000_000                        # the .exe and the .dmg must stay below 5 MB
+MAC_MIN = "13.0"
 # the only standard-library modules the tool uses
 PY_MODULES = set("""_weakrefset collections collections.abc contextlib copyreg ctypes ctypes._endian ctypes.util ctypes.wintypes enum fnmatch
  functools importlib importlib._abc importlib._bootstrap importlib._bootstrap_external json json.decoder json.encoder json.scanner keyword
@@ -40,10 +42,13 @@ def fonts():
                    f"format('woff2');unicode-range:{u};size-adjust:{s}}}\n" for n, w, f, u, s in faces)
 
 
+def pages(name):
+    return read(SRC / name).replace("/*FONTS*/", fonts()).replace("@@FAV@@", b64("favicon.png")).replace("@@SIG@@", b64("progotify-logo.png"))
+
+
 def script():
     """The whole tool as one Python script: scanner + worker + report page."""
-    worker, page = read(SRC / "worker.py"), read(SRC / "report.html")
-    page = page.replace("/*FONTS*/", fonts()).replace("@@FAV@@", b64("favicon.png")).replace("@@SIG@@", b64("progotify-logo.png"))
+    worker, page = read(SRC / "worker.py"), pages("report.html")
     assert "'''" not in worker + page
     s = read(SRC / "scanner.py").replace("@@WORKER@@", worker).replace("@@HTML@@", page)
     compile(s, "storage_chor_finder", "exec")
@@ -83,8 +88,36 @@ def tool(name):
     sys.exit(f"{name} not found. Install MinGW-w64, or use: python build.py --bat")
 
 
+def mac():
+    """The Mac app: one program for Apple silicon and Intel, in a disk image. Signed ad hoc, because there is no Apple developer account."""
+    run = lambda *a: subprocess.run([str(x) for x in a], check=True)
+    version = re.search(r"ভার্সন (\d+\.\d+\.\d+)", read(SRC / "report.html")).group(1); code = SRC / "mac"
+    disk = WORK / "disk"; shutil.rmtree(disk, ignore_errors=True); app = disk / "Progotify Storage Chor Finder.app"
+    (app / "Contents/MacOS").mkdir(parents=True); res = app / "Contents/Resources"; res.mkdir()
+    program = app / "Contents/MacOS/StorageChorFinder"
+    run("clang++", "-std=c++17", "-fobjc-arc", "-Os", "-Wall", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=" + MAC_MIN, code / "main.mm", code / "engine.cpp",
+        "-framework", "Cocoa", "-framework", "WebKit", "-framework", "Security", "-Wl,-dead_strip", "-o", program)
+    run("strip", "-x", program)
+    (res / "report.html").write_text(pages("report.html"), encoding="utf-8"); (res / "loading.html").write_text(pages("mac/loading.html"), encoding="utf-8")
+    shutil.copy(ASSETS / "icon.icns", res); shutil.copy(ROOT / "LICENSE", res)
+    with open(app / "Contents/Info.plist", "wb") as f:
+        plistlib.dump({"CFBundleName": "Storage Chor Finder", "CFBundleDisplayName": "Progotify Storage Chor Finder", "CFBundleIdentifier": "com.progotify.storage-chor-finder", "CFBundleExecutable": "StorageChorFinder",
+            "CFBundlePackageType": "APPL", "CFBundleInfoDictionaryVersion": "6.0", "CFBundleShortVersionString": version, "CFBundleVersion": version, "CFBundleIconFile": "icon", "CFBundleDevelopmentRegion": "bn",
+            "LSMinimumSystemVersion": MAC_MIN, "LSApplicationCategoryType": "public.app-category.utilities", "NSHighResolutionCapable": True, "NSHumanReadableCopyright": "Progotify, progotify.com. Free, not for sale."}, f)
+    run("codesign", "--force", "--options", "runtime", "--sign", "-", app); run("codesign", "--verify", "--strict", app)
+    os.symlink("/Applications", disk / "Applications")
+    dmg = DIST / (NAME + "-Mac.dmg"); dmg.unlink(missing_ok=True)
+    for i in range(5):                          # the disk image service is sometimes busy for a moment
+        if subprocess.run(["hdiutil", "create", "-volname", "Storage Chor Finder", "-srcfolder", str(disk), "-fs", "HFS+", "-format", "ULFO", "-ov", str(dmg)]).returncode == 0: break
+        time.sleep(5)
+    else: sys.exit("the disk image could not be made")
+    if dmg.stat().st_size >= MAX_SIZE: sys.exit(f"{dmg.name} is too big: {dmg.stat().st_size / 1e6:.2f} MB")
+    print("built", dmg.relative_to(ROOT), f"{dmg.stat().st_size / 1e6:.2f} MB")
+
+
 def main():
     WORK.mkdir(exist_ok=True); DIST.mkdir(exist_ok=True)
+    if "--mac" in sys.argv: return mac()
     s = script()
     bat = DIST / "storage_chor_finder.bat"
     bat.write_bytes((read(SRC / "head.bat") + s).replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
