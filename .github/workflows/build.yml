@@ -2,8 +2,13 @@ name: Build and test
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
+concurrency:                  # a newer commit of the same branch replaces the run of the older one
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -42,7 +47,7 @@ jobs:
       - name: Build
         run: python build.py --mac
       - name: Run the finished app
-        run: pip install -q pillow && python tests/test_mac.py dist/Progotify-Storage-Chor-Finder-Mac.dmg
+        run: pip install -q pillow && python -u tests/test_mac.py dist/Progotify-Storage-Chor-Finder-Mac.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: Progotify-Storage-Chor-Finder-${{ matrix.os }}
