@@ -2,7 +2,7 @@
 
     python3 tests/test_mac.py dist/Progotify-Storage-Chor-Finder-Mac.dmg [picture.png]
 """
-import base64, json, os, plistlib, re, shutil, signal, subprocess, sys, time
+import base64, json, os, plistlib, re, shutil, signal, subprocess, sys, threading, time
 H = os.path.expanduser("~"); L = H + "/Library"; ID = "com.progotify-selftest.zorbit"; APP = H + "/Applications/Zorbit Demo Player.app"
 run = lambda *a, **k: subprocess.run(a, check=True, **k)
 dmg = os.path.abspath(sys.argv[1]); print("dmg: %.2f MB" % (os.path.getsize(dmg) / 1e6)); assert os.path.getsize(dmg) < 5_000_000
@@ -29,7 +29,10 @@ put(DATA[0] + "/login", 5); put(DATA[0] + "/Code Cache/js/a", 7); put(DATA[1] + 
 os.symlink(DATA[0], DATA[1] + "/link")
 
 t0 = time.time(); p = subprocess.Popen([exe, "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-assert p.stdout.readline().strip() == b"ready"; print("scanned after %.1f s" % (time.time() - t0)); gen = 0
+def stuck():                                                      # tells where it hangs instead of just waiting
+    print("no answer after 6 minutes"); print(subprocess.run(["sample", str(p.pid), "2"], capture_output=True, text=True).stdout[:9000]); subprocess.run(["screencapture", "-x", "/tmp/stuck.png"]); p.kill()
+timer = threading.Timer(360, stuck); timer.start()
+assert p.stdout.readline().strip() == b"ready"; timer.cancel(); print("scanned after %.1f s" % (time.time() - t0)); gen = 0
 def ask(verb, path="-", g=None):
     p.stdin.write(("%s %s %s\n" % (verb, path, gen if g is None else g)).encode()); p.stdin.flush()
     code, n = map(int, p.stdout.readline().split()); b = p.stdout.read(n); p.stdout.readline(); return code, b
