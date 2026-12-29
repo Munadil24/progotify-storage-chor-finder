@@ -6,9 +6,9 @@ on:
         description: Version tag, like v1.2.0
         required: true
 permissions:
-  contents: write
+  contents: read
 jobs:
-  release:
+  windows:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -19,12 +19,41 @@ jobs:
       - run: python tests/test_safety.py
       - run: python build.py
       - run: python tests/test_exe.py dist/Progotify-Storage-Chor-Finder.exe
-      - name: Publish the tested exe
-        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe
+          path: dist/Progotify-Storage-Chor-Finder.exe
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: c++ -std=c++17 -Wall -Isrc/mac tests/test_mac_engine.cpp src/mac/engine.cpp -o /tmp/engine-test && /tmp/engine-test
+      - run: python build.py --mac
+      - run: pip install -q pillow && python tests/test_mac.py dist/Progotify-Storage-Chor-Finder-Mac.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmg
+          path: dist/Progotify-Storage-Chor-Finder-Mac.dmg
+  publish:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish the tested files
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          cd dist
-          sha256sum Progotify-Storage-Chor-Finder.exe > SHA256SUMS.txt
-          gh release create "$TAG" Progotify-Storage-Chor-Finder.exe SHA256SUMS.txt --target "$GITHUB_SHA" --title "Progotify Storage Chor Finder $TAG" --notes-file ../docs/RELEASE_NOTES.md
+          cd files
+          sha256sum Progotify-Storage-Chor-Finder.exe Progotify-Storage-Chor-Finder-Mac.dmg > SHA256SUMS.txt
+          gh release create "$TAG" Progotify-Storage-Chor-Finder.exe Progotify-Storage-Chor-Finder-Mac.dmg SHA256SUMS.txt --target "$GITHUB_SHA" --title "Progotify Storage Chor Finder $TAG" --notes-file ../docs/RELEASE_NOTES.md

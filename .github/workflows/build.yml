@@ -25,3 +25,25 @@ jobs:
         with:
           name: Progotify-Storage-Chor-Finder
           path: dist/
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Delete-safety tests
+        run: c++ -std=c++17 -Wall -Isrc/mac tests/test_mac_engine.cpp src/mac/engine.cpp -o /tmp/engine-test && /tmp/engine-test
+      - name: Build
+        run: python build.py --mac
+      - name: Run the finished app
+        run: pip install -q pillow && python tests/test_mac.py dist/Progotify-Storage-Chor-Finder-Mac.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Progotify-Storage-Chor-Finder-${{ matrix.os }}
+          path: dist/
