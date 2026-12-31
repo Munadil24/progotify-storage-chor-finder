@@ -2,7 +2,7 @@
 
     python tests/test_safety.py
 """
-import _winapi, os, pathlib, shutil, sys, tempfile, time, unittest
+import _winapi, os, pathlib, shutil, subprocess, sys, tempfile, time, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import build
 
@@ -80,6 +80,60 @@ class Safety(unittest.TestCase):
         os.makedirs(d)
         with open(d + r"\deep", "wb") as f: f.write(b"x")
         self.assertEqual(sweep(BASE + r"\Cache"), [4096, 1, 0])
+
+
+DEV = os.path.join(HOME, "ProgotifyDevTest")
+class Developer(unittest.TestCase):
+    """Only what a project can make again, never what somebody wrote."""
+    def setUp(self): self.tearDown(); os.makedirs(DEV)
+    def tearDown(self):
+        if os.path.exists(DEV): subprocess.run(["cmd", "/c", "rmdir", "/s", "/q", DEV], check=True)
+    def is_(self, p, k): self.assertEqual(T["junk"](DEV + "\\" + p), k, p)
+    def text(self, p, s): put(DEV + "\\" + p); pathlib.Path(DEV, p).write_text(s)
+    def git(self, *a): subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", *a], cwd=DEV + r"\web", check=True, capture_output=True)
+
+    def test_rules(self):
+        for f in (r"web\package.json", r"web\src\a", r"web\node_modules\b\package.json", r"web\node_modules\b\node_modules\c", r"web\.next\x", r"web\build\mine", r"web\dist\x", r"loose\node_modules\x", r"loose\target\x",
+                  r"rs\Cargo.toml", r"rs\target\x", r"py\setup.py", r"py\venv\pyvenv.cfg", r"py\env\x", r"net\obj\project.assets.json", r"net\bin\data.db", r".ext\package.json", r".ext\node_modules\x"): put(DEV + "\\" + f)
+        for p, k in ((r"web\node_modules", "pkg"), (r"web\.next", "build"), (r"web\src", None), ("web", None), (r"web\build", None), (r"web\dist", None), (r"web\node_modules\b\node_modules", None), (r"loose\node_modules", None),
+                     (r"loose\target", None), (r"rs\target", None), (r"py\venv", "venv"), (r"py\env", None), (r"net\obj", "build"), (r"net\bin", None), (r".ext\node_modules", None), (r"rs\..\web\node_modules", None)): self.is_(p, k)
+        self.text(r"web\.gitignore", "/dist/\n#build\n"); self.is_(r"web\dist", "build"); self.is_(r"web\build", None)
+        self.text(r"web\.gitignore", "dist\n!dist/keep\n"); self.is_(r"web\dist", None)
+        put(DEV + r"\rs\target\CACHEDIR.TAG"); self.is_(r"rs\target", "build")
+        put(LOCAL + r"\ProgotifySelfTest\package.json"); put(LOCAL + r"\ProgotifySelfTest\node_modules\x"); self.assertIsNone(T["junk"](LOCAL + r"\ProgotifySelfTest\node_modules")); shutil.rmtree(BASE)
+        T["owned"][(DEV + r"\web\.next\app").lower()] = 0
+        try: self.is_(r"web\.next", None)                          # an installed program lives in it
+        finally: T["owned"].clear()
+
+    def test_git(self):
+        for f in (r"web\package.json", r"web\node_modules\x", r"web\sub\package.json", r"web\sub\node_modules\x"): put(DEV + "\\" + f)
+        self.git("init"); self.is_(r"web\node_modules", "pkg"); self.git("add", "package.json", "node_modules")
+        self.is_(r"web\node_modules", None); self.is_(r"web\sub\node_modules", "pkg")
+        self.git("update-index", "--index-version", "4"); self.is_(r"web\sub\node_modules", None)      # cannot be read for certain
+        self.git("update-index", "--index-version", "2"); self.git("commit", "-m", "x"); self.git("worktree", "add", r"..\tree")
+        put(DEV + r"\tree\sub\package.json"); put(DEV + r"\tree\sub\node_modules\x"); self.is_(r"tree\node_modules", None); self.is_(r"tree\sub\node_modules", "pkg")
+
+    def test_removes_links_but_not_what_they_point_to(self):
+        photo = put(DEV + r"\Precious\wedding.jpg"); put(DEV + r"\web\package.json"); ro = put(DEV + r"\web\node_modules\a\b"); os.chmod(ro, 0o444)
+        _winapi.CreateJunction(DEV + r"\Precious", DEV + r"\web\node_modules\link")
+        st = [0, 0, 0]; T["discard"](DEV + r"\web\node_modules", True, st); self.assertEqual(st, [8192, 1, 0]); self.assertTrue(os.path.exists(ro))
+        st = [0, 0, 0]; T["discard"](DEV + r"\web\node_modules", False, st); self.assertEqual(st, [8192, 1, 0])
+        self.assertFalse(os.path.lexists(DEV + r"\web\node_modules")); self.assertTrue(os.path.exists(photo) and os.path.exists(DEV + r"\web\package.json"))
+        os.makedirs(DEV + r"\two"); put(DEV + r"\two\package.json"); _winapi.CreateJunction(DEV + r"\Precious", DEV + r"\two\node_modules"); self.is_(r"two\node_modules", None)
+
+    def test_shared_files_free_nothing(self):
+        put(DEV + r"\store"); put(DEV + r"\web\package.json"); put(DEV + r"\web\node_modules\.pnpm\own"); os.link(DEV + r"\store", DEV + r"\web\node_modules\.pnpm\same")
+        st = [0, 0, 0]; T["discard"](DEV + r"\web\node_modules", False, st); self.assertEqual(st, [8192, 2, 0]); self.assertTrue(os.path.exists(DEV + r"\store"))
+
+    def test_program_at_work(self):
+        put(DEV + r"\web\package.json"); put(DEV + r"\web\node_modules\x"); os.makedirs(DEV + r"\web\src")
+        q = subprocess.Popen(["ping", "-n", "60", "127.0.0.1"], cwd=DEV + r"\web\src", stdout=subprocess.DEVNULL)
+        try:
+            time.sleep(1); self.assertEqual(T["cwd_of"](q.pid).lower(), (DEV + r"\web\src").lower())
+            l = [(r"C:\Windows\System32\PING.EXE", T["cwd_of"](q.pid))]
+            self.assertEqual(T["busy_in"](l, DEV + r"\web\node_modules"), ["PING.EXE"]); self.assertEqual(T["busy_in"](l, DEV + r"\other\node_modules"), [])
+            self.assertEqual(T["busy_in"]([(r"C:\Windows\System32\cmd.exe", DEV + r"\web")], DEV + r"\web\node_modules"), [])
+        finally: q.kill(); q.wait()
 
 
 if __name__ == "__main__": unittest.main(verbosity=2)

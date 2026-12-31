@@ -24,7 +24,7 @@
 - **Diagram and folder tree** you can click through, with a button that opens any folder in File Explorer or Finder.
 - **Safety signals with a reason:** green (safe to delete), yellow (think first), red (leave alone).
 - **One-click clean:** deletes only green items, after showing a list, then tells you how much space was freed.
-- **For developers (Mac):** finds `node_modules`, `build`, `.next`, `target`, `venv` and similar folders in your projects and removes the ones you pick.
+- **For developers:** finds `node_modules`, `build`, `.next`, `target`, `venv` and similar folders in your projects and removes the ones you pick.
 - **Its own window**, so your browser can stay closed while its cache is cleaned. Open apps are listed with the program that is running and a button to close them.
 - **Refresh button:** measures everything again after you delete or uninstall something by hand. It scans only when you press it.
 - **Orphaned folders** left behind by programs you removed.
@@ -44,7 +44,7 @@ The app has no paid Apple developer signature, so macOS blocks it the first time
 
 It rechecks every folder right before deleting, keeps the folder itself, skips open apps, files in use and temp files from the last 24 hours, and never follows links or touches cloud-only files. On a Mac, one-click clean only empties caches and logs in your own home folder, never those of macOS itself, iCloud, Keychain or iPhone backups. **Deleted files cannot be recovered.** Signals are based on folder names and types, so back up anything important.
 
-The developer clean-up on a Mac is separate, and nothing is selected at first. It lists a folder only if the file that can recreate it (such as `package.json` or `Cargo.toml`) lies next to it and nothing inside is tracked by git. In JavaScript projects, `build`, `dist`, `out` and `coverage` must also be named in `.gitignore`. Projects with a running program, such as a dev server, are skipped. It does not look in Library, hidden folders, apps or external drives. The folders you pick are removed completely.
+The developer clean-up is separate, and nothing is selected at first. It lists a folder only if the file that can recreate it (such as `package.json` or `Cargo.toml`) lies next to it and nothing inside is tracked by git. In JavaScript projects, `build`, `dist`, `out` and `coverage` must also be named in `.gitignore`. Projects with a running program, such as a dev server, are skipped. It searches all fixed drives on Windows and your home folder on a Mac, but not dot folders, installed programs, AppData, Program Files, OneDrive, or a Mac's Library and external drives. The folders you pick are removed completely.
 
 ## Limits
 
