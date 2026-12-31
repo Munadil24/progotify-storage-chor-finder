@@ -1195,13 +1195,20 @@ def main():
     if not url: return
     release_console()
     # a small silent helper stays only while the report is open in the browser, for the "open folder" buttons
-    PAGE["seen"].wait(90)
+    t = time.monotonic()
+    while not PAGE["seen"].wait(.5) and time.monotonic() - t < 90 and not window_gone(): pass
     while PAGE["open"] or CLEAN["state"] in ("run", "rescan") or time.monotonic() - PAGE["left"] < (3 if os.environ.get("PROGOTIFY_EVENT") and "--no-open" not in args else 12): time.sleep(.5)
     for p in list(PROCS):                       # closed in the middle of a refresh
         try: p.kill()
         except OSError: pass
 
 PAGE = {"open": 0, "left": time.monotonic(), "seen": threading.Event()}
+def window_gone():
+    """The .exe takes its signal back when its window is closed, perhaps before the page was even loaded."""
+    h = os.environ.get("PROGOTIFY_EVENT")
+    if not h: return False
+    k = ctypes.WinDLL("kernel32"); k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    return k.WaitForSingleObject(int(h), 0) == 0x102
 def release_console():
     """Tell the launcher to close the black window and let go of it here too."""
     h = os.environ.get("PROGOTIFY_EVENT")

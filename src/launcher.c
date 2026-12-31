@@ -110,7 +110,7 @@ static int start(const wchar_t *cmd) {
             _snwprintf(args, 320, L"\"%ls\"", url);
             ShellExecuteW(NULL, L"open", L"explorer.exe", args, NULL, SW_SHOWNORMAL);     /* no WebView2: use the browser */
             FreeConsole();
-        }
+        } else ResetEvent(done);                /* the window is closed: the helper need not wait for a page any more */
     }
     WaitForSingleObject(pi.hProcess, INFINITE); GetExitCodeProcess(pi.hProcess, &rc);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread); return (int)rc;
