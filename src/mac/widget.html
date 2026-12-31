@@ -1,0 +1,33 @@
+<!DOCTYPE html><html lang="bn"><head><meta charset="utf-8"><title>স্টোরেজ চোর</title><style>
+/*FONTS*/:root{color-scheme:dark;--lime:#b8f135;--sub:#a5b096}*{box-sizing:border-box}
+body{margin:0;height:100vh;display:flex;flex-direction:column;padding:16px;color:#f3f7ec;font:14px/1.45 "UN Bangla R","Hind Siliguri R",sans-serif;background:radial-gradient(340px 260px at 10% 0,rgba(132,204,22,.24),transparent 70%),#0b0f09;user-select:none;-webkit-user-select:none;cursor:default}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}:focus-visible{outline:2px solid var(--lime);outline-offset:2px}
+#k{color:var(--sub);font-size:13px}#z{font-size:38px;font-weight:700;line-height:1.15;color:var(--lime);min-height:44px}#s{color:var(--sub);font-size:12.5px;min-height:19px}
+#l{flex:1 1 auto;min-height:0;overflow:auto;margin:10px 0 12px}.it{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:0 10px;align-items:center;padding:7px 2px;border-top:1px solid rgba(255,255,255,.08)}.it input{margin:0;width:15px;height:15px;accent-color:var(--lime)}.it span{overflow-wrap:anywhere;line-height:1.3}.it b{font-variant-numeric:tabular-nums}.it small{display:block;color:#ffc933;font-size:11.5px}.it.off b{opacity:.6}
+#go{background:linear-gradient(100deg,#a4e01f,#d8ff6e);color:#142000;font-weight:700;font-size:15px;padding:11px;border-radius:12px}#go:disabled{filter:grayscale(1) brightness(.6);cursor:default}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0 10px}.two button{border:1px solid rgba(184,241,53,.35);background:rgba(184,241,53,.09);color:var(--lime);border-radius:10px;padding:7px;font-size:13px}.two button:hover{background:var(--lime);color:#142000}
+footer{display:flex;justify-content:space-between;align-items:center;color:var(--sub);font-size:12px}footer label{display:flex;gap:7px;align-items:center}footer input{margin:0;accent-color:var(--lime)}footer button:hover{color:#f3f7ec}
+</style></head><body><div id="k"></div><div id="z"></div><div id="s"></div><div id="l"></div><button id="go"></button>
+<div class="two"><button id="dv">ডেভেলপার ফাইল</button><button id="fu">পুরো রিপোর্ট</button></div>
+<footer><label><input type="checkbox" id="lg">Mac চালু হলে এটাও চালু হোক</label><button id="qt">বন্ধ করুন</button></footer>
+<script>
+const $=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e},wait=t=>new Promise(f=>setTimeout(f,t));
+const hs=b=>{const u=['B','KB','MB','GB','TB'];let i=0;while(b>=1000&&i<4){b/=1024;i++}return b.toFixed(i<2?0:i==2?(b<10?1:0):b<10?2:1)+' '+u[i]},cnt=n=>n.toLocaleString('en-IN');
+let gen=0,turn=0,deleting=0;const get=async u=>{const r=await fetch(u,{cache:'no-store'});if(!r.ok)throw r.status;return r.json()},post=u=>fetch(u,{method:'POST',headers:{'X-Scan':gen}});
+function face(k,z,s,go,f){$('k').textContent=k;$('z').textContent=z;$('s').textContent=s;$('go').textContent=go;$('go').disabled=!f;$('go').onclick=f||null}
+const oops=()=>face('হিসাব করা যায়নি','','আবার চেষ্টা করুন।','আবার হিসাব করুন',again);
+// Until nothing else is going on: the first scan, or something started in the big window.
+async function quiet(me){for(;;){const r=await get('progress');if(me!=turn)throw'old';if(!['scan','run','rescan','refresh','dev'].includes(r.state))return r;face(r.state=='run'?'মোছা হচ্ছে…':'হিসাব করা হচ্ছে…',r.state=='run'?hs(r.z):'',r.files?cnt(r.files)+'টি ফাইল দেখা হয়েছে':'','একটু অপেক্ষা করুন');await wait(400)}}
+async function show(){if(deleting)return;const me=++turn;$('l').replaceChildren();face('হিসাব করা হচ্ছে…','','','একটু অপেক্ষা করুন');get('login').then(r=>$('lg').checked=r.on).catch(()=>{});
+try{gen=(await quiet(me)).gen;const P=await get('plan');if(me!=turn)return;const box=[];
+const sum=()=>{const L=box.filter(b=>b.c.checked),z=L.reduce((t,b)=>t+b.x.z,0);face('নিরাপদে খালি করা যায়',hs(z),'ক্যাশ ও লগ। Trash-এ যাবে না, ফেরত আনা যাবে না।',L.length?'খালি করুন':'কিছু বাছাই করা নেই',L.length?()=>clean(L.map(b=>b.x)):null)};
+if(!P.items.length)return face('সব পরিষ্কার','0 B','মোছার মতো ক্যাশ বা লগ এখন নেই।','আবার হিসাব করুন',again);
+$('l').replaceChildren(...P.items.map(x=>{const l=el('label','it'+(x.run?' off':'')),c=el('input'),s=el('span','',x.n);c.type='checkbox';c.checked=!x.run;c.disabled=!!x.run;c.onchange=sum;if(x.run)s.append(el('small','','চালু আছে, তাই বাদ'));l.append(c,s,el('b','',hs(x.z)));box.push({x,c});return l}));sum()}catch(e){if(e!='old'&&me==turn)oops()}}
+async function again(){try{await post('refresh')}catch(e){}show()}
+async function clean(L){const me=++turn;deleting=1;$('l').replaceChildren();face('মোছা হচ্ছে…','0 B','','একটু অপেক্ষা করুন');
+try{const q=await post('clean/'+L.map(x=>x.u).join());if(q.status==409){deleting=0;return show()}if(!q.ok)throw 0;const r=await quiet(me);if(r.state!='done')throw 0;const no=r.items.filter(x=>x.run),sk=r.items.reduce((t,x)=>t+x.s,0);
+face('জায়গা খালি হলো',hs(r.z),`ডিস্কে এখন ফাঁকা ${hs(r.after)}`,'ঠিক আছে',show);$('l').replaceChildren(...r.items.filter(x=>x.z).map(x=>{const l=el('div','it');l.append(el('span','','✓'),el('span','',x.n),el('b','',hs(x.z)));return l}),...(no.length?[el('p','','চালু থাকায় বাদ গেছে: '+no.map(x=>x.n).join(', '))]:[]),...(sk?[el('p','',`অনুমতি ছিল না বলে ${cnt(sk)}টি ফাইল বা ফোল্ডার রেখে দেওয়া হয়েছে।`)]:[]))}catch(e){oops()}deleting=0}
+$('dv').onclick=()=>post('window/dev');$('fu').onclick=()=>post('window');$('qt').onclick=()=>post('quit');
+$('lg').onchange=async()=>{const want=$('lg').checked;try{const r=await(await post('login/'+(want?'on':'off'))).json();$('lg').checked=r.on;if(r.on!=want)$('s').textContent='System Settings → General → Login Items থেকে অনুমতি দিন।'}catch(e){$('lg').checked=!want}};
+show();
+</script></body></html>

@@ -56,6 +56,8 @@ g = app(d, "Progotify Gone App"); assert g and g["t"] == "left" and near(g["s"],
 assert not any("Progotify Storage" in a["n"] for a in d["apps"])
 html = ask("GET")[1].decode(); assert '"gen":%d' % gen in html and "স্টোরেজ চোর" in html and "@@" not in html and "/*FONTS*/" not in html
 
+w = ask("GET", "widget")[1].decode(); assert "clean/" in w and "@@" not in w and "/*FONTS*/" not in w; assert js("progress")["gen"] == gen and "on" in js("login")
+
 # an app that is open is left alone, and closes when asked
 q = subprocess.Popen([APP + "/Contents/MacOS/zorbit"]); time.sleep(4); r = js("running").get(str(z["u"])); print("open:", r); assert r and r["exe"] == ["zorbit"] and r["win"], r
 assert ask("POST", "clean/%d" % z["u"])[0] == 204; assert wait()["items"][0]["run"] and os.path.exists(DATA[1] + "/deep/big"); d = load(); z = app(d, "Zorbit Demo Player")
