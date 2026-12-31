@@ -1,9 +1,11 @@
 // Progotify Storage Chor Finder for macOS: the window, and what the engine needs from the system.
 //
 //    Progotify Storage Chor Finder.app/Contents/MacOS/StorageChorFinder            opens the window
+//    ... --widget                                                                   starts in the menu bar only, with the widget open
 //    ... --stdio                                                                    answers requests from standard input (used by the tests)
 #import <Cocoa/Cocoa.h>
 #import <Security/Security.h>
+#import <ServiceManagement/ServiceManagement.h>
 #import <WebKit/WebKit.h>
 #include <fcntl.h>
 #include <iostream>
@@ -73,7 +75,13 @@ static Platform platform() {
 
 static Engine *engine;
 static std::string resource(NSString *name) { NSData *d = [NSData dataWithContentsOfURL:[NSBundle.mainBundle URLForResource:name withExtension:@"html"]]; return std::string((const char *)d.bytes, d.length); }
+static void ui(const std::string &path);                                                          // what the widget asks of the app itself
+static Answer login() { return {200, SMAppService.mainAppService.status == SMAppServiceStatusEnabled ? "{\"on\":true}" : "{\"on\":false}"}; }
 static Answer answer(const std::string &verb, const std::string &path, const std::string &gen) {
+    if (verb == "GET" && path == "widget") return {200, resource(@"widget")};
+    if (verb == "GET" && path == "login") return login();
+    if (verb == "POST" && (path == "login/on" || path == "login/off")) { SMAppService *s = SMAppService.mainAppService; if (path == "login/on") [s registerAndReturnError:nil]; else [s unregisterAndReturnError:nil]; return login(); }
+    if (verb == "POST" && (path == "window" || path == "window/dev" || path == "quit")) { dispatch_async(dispatch_get_main_queue(), ^{ ui(path); }); return {204, ""}; }
     if (verb != "GET" || !path.empty()) return engine->handle(verb, path, gen);
     Answer d = engine->handle("GET", "data", ""); if (d.status != 200) return {200, resource(@"loading")};
     std::string h = resource(@"report"), mark = "/*DATA*/null"; size_t i = h.find(mark); if (i != std::string::npos) h.replace(i, mark.size(), d.body);
@@ -81,8 +89,8 @@ static Answer answer(const std::string &verb, const std::string &path, const std
 }
 
 // The page talks to the engine through its own address, chor://app/, which only this window knows. No network port is opened.
-@interface Chor : NSObject <NSApplicationDelegate, WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate>
-@property NSWindow *window; @property WKWebView *web; @property NSHashTable *live;
+@interface Chor : NSObject <NSApplicationDelegate, WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate, NSWindowDelegate, NSPopoverDelegate>
+@property NSWindow *window; @property WKWebView *web; @property NSStatusItem *item; @property NSPopover *widget; @property WKWebView *small; @property BOOL started, wantsDev; @property NSTimeInterval closed; @property NSHashTable *live;
 @end
 @implementation Chor
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
@@ -92,17 +100,54 @@ static Answer answer(const std::string &verb, const std::string &path, const std
     m = menu(@"Edit"); [m addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"]; [m addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"]; [m addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"]; [m addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
     m = menu(@"Window"); [m addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"]; [m addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"]; [m addItemWithTitle:@"Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"].keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
     NSApp.mainMenu = bar;
+    self.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength]; NSStatusBarButton *b = self.item.button;
+    b.image = [NSImage imageWithSystemSymbolName:@"internaldrive" accessibilityDescription:title]; b.toolTip = title; b.target = self; b.action = @selector(toggleWidget);
+    NSAppleEventDescriptor *e = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;      // started by the Mac at login: stay quietly in the menu bar
+    BOOL atLogin = e.eventID == kAEOpenApplication && [e paramDescriptorForKeyword:keyAEPropData].enumCodeValue == keyAELaunchedAsLogInItem;
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"--widget"]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self toggleWidget]; });
+    else if (!atLogin) [self openWindow];
+}
+- (void)scan {                                                                                    // the first time something is opened, never by itself
+    if (self.started) return;
+    self.started = YES; dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ engine->first(); });
+}
+- (WKWebView *)page:(NSString *)url frame:(NSRect)r {
+    WKWebViewConfiguration *c = [WKWebViewConfiguration new]; c.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore; [c setURLSchemeHandler:self forURLScheme:@"chor"];
+    WKWebView *w = [[WKWebView alloc] initWithFrame:r configuration:c]; w.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    w.navigationDelegate = self; w.UIDelegate = self; [w setValue:@NO forKey:@"drawsBackground"];
+    [w loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:url]]]; return w;
+}
+- (void)toggleWidget {
+    if (self.widget.shown) { [self.widget close]; return; }
+    if (NSProcessInfo.processInfo.systemUptime - self.closed < .4) return;                        // this very click on the icon has just closed it
+    [self scan];
+    if (!self.widget) {
+        NSViewController *v = [NSViewController new]; self.small = [self page:@"chor://app/widget" frame:NSMakeRect(0, 0, 340, 460)]; v.view = self.small;
+        self.widget = [NSPopover new]; self.widget.contentViewController = v; self.widget.contentSize = NSMakeSize(340, 460); self.widget.behavior = NSPopoverBehaviorTransient; self.widget.animates = NO; self.widget.delegate = self; self.widget.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    } else [self.small evaluateJavaScript:@"show()" completionHandler:nil];
+    [NSApp activateIgnoringOtherApps:YES]; [self.widget showRelativeToRect:self.item.button.bounds ofView:self.item.button preferredEdge:NSRectEdgeMinY]; [self.small.window makeKeyWindow];
+}
+- (void)popoverDidClose:(NSNotification *)n { self.closed = NSProcessInfo.processInfo.systemUptime; }
+- (void)openWindow {
+    [self scan]; NSApp.activationPolicy = NSApplicationActivationPolicyRegular;
+    if (self.window) { [self.window makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; return; }
+    NSString *title = @"Progotify স্টোরেজ চোর Finder";
     NSRect s = NSScreen.mainScreen.visibleFrame; NSSize z = NSMakeSize(MIN(1360, s.size.width * .92), MIN(900, s.size.height * .94));
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, z.width, z.height) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     self.window.title = title; self.window.minSize = NSMakeSize(420, 480); self.window.releasedWhenClosed = NO; self.window.titlebarAppearsTransparent = YES;
     self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]; self.window.backgroundColor = [NSColor colorWithSRGBRed:8 / 255. green:11 / 255. blue:7 / 255. alpha:1];
-    WKWebViewConfiguration *c = [WKWebViewConfiguration new]; c.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore; [c setURLSchemeHandler:self forURLScheme:@"chor"];
-    self.web = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:c]; self.web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    self.web.navigationDelegate = self; self.web.UIDelegate = self; [self.web setValue:@NO forKey:@"drawsBackground"];
+    self.window.delegate = self; self.web = [self page:@"chor://app/" frame:self.window.contentView.bounds];
     [self.window.contentView addSubview:self.web]; [self.window center]; [self.window makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES];
-    [self.web loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:@"chor://app/"]]];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ engine->first(); });
 }
+- (void)windowWillClose:(NSNotification *)n { NSApp.activationPolicy = NSApplicationActivationPolicyAccessory; }      // stays in the menu bar, leaves the Dock
+- (void)windowDidBecomeKey:(NSNotification *)n { [self.web evaluateJavaScript:@"typeof sync=='function'&&sync(),0" completionHandler:nil]; }     // the widget may have cleaned meanwhile
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)a hasVisibleWindows:(BOOL)v { [self openWindow]; return NO; }
+- (void)developer { self.wantsDev = YES; [self openWindow]; [self startDev]; }
+- (void)startDev {                                                                                // once the report is there
+    if (!self.wantsDev) return;
+    [self.web evaluateJavaScript:@"typeof devs=='function'&&!scan&&!$('dlg').open?(devs(),1):0" completionHandler:^(id r, NSError *e) { if ([r isKindOfClass:NSNumber.class] && [r intValue]) self.wantsDev = NO; }];
+}
+- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n { if (w == self.web) [self startDev]; }
 - (void)webView:(WKWebView *)w startURLSchemeTask:(id<WKURLSchemeTask>)t {
     [self.live addObject:t]; NSURLRequest *q = t.request;
     std::string verb = str(q.HTTPMethod), path = str([q.URL.path stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]]), gen = str([q valueForHTTPHeaderField:@"X-Scan"]);
@@ -110,7 +155,7 @@ static Answer answer(const std::string &verb, const std::string &path, const std
         Answer a = answer(verb, path, gen); NSData *d = [NSData dataWithBytes:a.body.data() length:a.body.size()];
         dispatch_async(dispatch_get_main_queue(), ^{
             if (![self.live containsObject:t]) return;
-            [t didReceiveResponse:[[NSHTTPURLResponse alloc] initWithURL:q.URL statusCode:a.status HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Type": path.empty() ? @"text/html; charset=utf-8" : @"application/json; charset=utf-8", @"Cache-Control": @"no-store", @"Content-Length": @(d.length).stringValue}]];
+            [t didReceiveResponse:[[NSHTTPURLResponse alloc] initWithURL:q.URL statusCode:a.status HTTPVersion:@"HTTP/1.1" headerFields:@{@"Content-Type": path.empty() || path == "widget" ? @"text/html; charset=utf-8" : @"application/json; charset=utf-8", @"Cache-Control": @"no-store", @"Content-Length": @(d.length).stringValue}]];
             [t didReceiveData:d]; [t didFinish]; [self.live removeObject:t];
         });
     });
@@ -120,7 +165,7 @@ static Answer answer(const std::string &verb, const std::string &path, const std
 - (WKWebView *)webView:(WKWebView *)w createWebViewWithConfiguration:(WKWebViewConfiguration *)c forNavigationAction:(WKNavigationAction *)a windowFeatures:(WKWindowFeatures *)f { [self away:a.request.URL]; return nil; }
 - (void)away:(NSURL *)u { if ([u.scheme isEqual:@"https"]) [NSWorkspace.sharedWorkspace openURL:u]; }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)w { [w reload]; }
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { return YES; }
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { return NO; }
 - (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)a { return YES; }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a {                     // lets a running clean-up finish first
     if (!engine->busyDeleting()) return NSTerminateNow;
@@ -128,6 +173,10 @@ static Answer answer(const std::string &verb, const std::string &path, const std
     return NSTerminateLater;
 }
 @end
+static void ui(const std::string &path) {
+    if (path == "quit") { [NSApp terminate:nil]; return; }
+    Chor *d = (Chor *)NSApp.delegate; [d.widget close]; if (path == "window/dev") [d developer]; else [d openWindow];
+}
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
@@ -137,7 +186,7 @@ int main(int argc, const char **argv) {
             while (std::cin >> verb >> path >> gen) { Answer a = answer(verb, path == "-" ? "" : path, gen); std::cout << a.status << " " << a.body.size() << "\n" << a.body << std::endl; }
             _exit(0);
         }
-        NSApplication *app = NSApplication.sharedApplication; Chor *d = [Chor new]; app.delegate = d; app.activationPolicy = NSApplicationActivationPolicyRegular; [app run];
+        NSApplication *app = NSApplication.sharedApplication; Chor *d = [Chor new]; app.delegate = d; app.activationPolicy = NSApplicationActivationPolicyAccessory; [app run];
     }
     return 0;
 }

@@ -158,6 +158,7 @@ scan=0;if(r.state=='error'){when();return toast('রিফ্রেশ করা
 const o=open;path=[];open=o&&D.apps.find(a=>a.n==o.n&&a.t==o.t)||null;if(open&&open.d.length)path=[open];if(!D.apps.some(a=>a.t==tab))tab='app';head();draw();
 const d=sum()-was;toast('আপডেট হয়েছে। '+(Math.abs(d)<1048576?'আগের হিসাবের সাথে তেমন পার্থক্য নেই।':`আগের চেয়ে ${hs(Math.abs(d))} ${d<0?'কমেছে':'বেড়েছে'}।`))}
 $('rs').onclick=fresh;
+async function sync(){if(!M||scan||busy||$('dlg').open)return;try{const r=await get('progress');if(!['idle','done'].includes(r.state)||r.gen==D.gen)return;const u=await get('data');if(scan||busy||$('dlg').open)return;D=u;path=[];open=null;head();draw()}catch(e){}}
 function main(a){const f=n=>n.x===a.x?n.n:'';for(const n of a.d)if(f(n))return n.n;return''}
 function list(){const L=$('list'),it=shown(),max=Math.max(1,...it.map(a=>a.s));L.replaceChildren();
 it.slice(0,lim).forEach((a,i)=>{const b=el('button','row'),bar=el('span','bar'),f=el('span','inf');a.el=b;a.g.forEach((v,j)=>{if(v>a.s*.004){const x=el('i');x.style.cssText=`width:${v/max*100}%;background:var(--c${j})`;bar.append(x)}});

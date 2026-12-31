@@ -26,6 +26,7 @@
 - **One-click clean:** deletes only green items, after showing a list, then tells you how much space was freed.
 - **For developers (Mac):** finds `node_modules`, `build`, `.next`, `target`, `venv` and similar folders in your projects and removes the ones you pick.
 - **Its own window**, so your browser can stay closed while its cache is cleaned. Open apps are listed with the program that is running and a button to close them.
+- **Menu bar widget (Mac):** click the drive icon in the menu bar to see how much cache and log data can go, and clean it from there. The app stays in the menu bar when you close its window; quit it from the widget or with Cmd+Q. It can start at login if you turn that on, and scans only once you open it.
 - **Refresh button:** measures everything again after you delete or uninstall something by hand. It scans only when you press it.
 - **Orphaned folders** left behind by programs you removed.
 - **One small file.** No Python needed, works offline and sends nothing anywhere.

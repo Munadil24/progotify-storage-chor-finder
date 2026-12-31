@@ -468,7 +468,7 @@ bool Engine::busyDeleting() { std::lock_guard<std::mutex> g(mu); return state ==
 string Engine::progress() {
     string j; std::lock_guard<std::mutex> g(mu);
     for (auto &i : items) j += (j.empty() ? "" : ",") + ("{\"n\":" + quote(i.name)) + ",\"z\":" + std::to_string(i.st.bytes) + ",\"c\":" + std::to_string(i.st.files) + ",\"s\":" + std::to_string(i.st.skipped) + ",\"run\":" + (i.run ? "true}" : "false}");
-    return "{\"state\":\"" + state + "\",\"z\":" + std::to_string(live) + ",\"items\":[" + j + "],\"files\":" + std::to_string(files) + ",\"before\":" + std::to_string(before) + ",\"after\":" + std::to_string(after) + "}";
+    return "{\"state\":\"" + state + "\",\"gen\":" + std::to_string(cur ? cur->gen : 0) + ",\"z\":" + std::to_string(live) + ",\"items\":[" + j + "],\"files\":" + std::to_string(files) + ",\"before\":" + std::to_string(before) + ",\"after\":" + std::to_string(after) + "}";
 }
 
 // ------------------------------------------------------------------ for developers: what a project's own tools can make again

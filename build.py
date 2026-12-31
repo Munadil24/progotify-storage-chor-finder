@@ -96,9 +96,9 @@ def mac():
     (app / "Contents/MacOS").mkdir(parents=True); res = app / "Contents/Resources"; res.mkdir()
     program = app / "Contents/MacOS/StorageChorFinder"
     run("clang++", "-std=c++17", "-fobjc-arc", "-Os", "-Wall", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=" + MAC_MIN, code / "main.mm", code / "engine.cpp",
-        "-framework", "Cocoa", "-framework", "WebKit", "-framework", "Security", "-Wl,-dead_strip", "-o", program)
+        "-framework", "Cocoa", "-framework", "WebKit", "-framework", "Security", "-framework", "ServiceManagement", "-Wl,-dead_strip", "-o", program)
     run("strip", "-x", program)
-    (res / "report.html").write_text(pages("report.html"), encoding="utf-8"); (res / "loading.html").write_text(pages("mac/loading.html"), encoding="utf-8")
+    (res / "report.html").write_text(pages("report.html"), encoding="utf-8"); [(res / f).write_text(pages("mac/" + f), encoding="utf-8") for f in ("loading.html", "widget.html")]
     shutil.copy(ASSETS / "icon.icns", res); shutil.copy(ROOT / "LICENSE", res)
     with open(app / "Contents/Info.plist", "wb") as f:
         plistlib.dump({"CFBundleName": "Storage Chor Finder", "CFBundleDisplayName": "Progotify Storage Chor Finder", "CFBundleIdentifier": "com.progotify.storage-chor-finder", "CFBundleExecutable": "StorageChorFinder",
