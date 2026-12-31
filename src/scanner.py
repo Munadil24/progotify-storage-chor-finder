@@ -1029,6 +1029,30 @@ def busy_in(l, p):
         if x.lower().startswith(d) or (c.lower() + os.sep).startswith(d) and n.lower() not in SHELLS: r.add(n)
     return sorted(r, key=str.lower)
 
+# ------------------------------------------------------------------ start with Windows (off until the person ticks it in the widget)
+RUN = r"Software\Microsoft\Windows\CurrentVersion"; RUN_NAME = "ProgotifyStorageChorFinder"
+def login_state(want=None):
+    """on: the .exe waits in the tray after sign-in, without admin rights, and scans only when its icon is clicked."""
+    try:
+        w = ctypes.WinDLL("wtsapi32"); b = ctypes.c_wchar_p(); n = ctypes.c_ulong()
+        w.WTSQuerySessionInformationW.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]; w.WTSFreeMemory.argtypes = [ctypes.c_void_p]
+        me = w.WTSQuerySessionInformationW(None, 0xFFFFFFFF, 5, ctypes.byref(b), ctypes.byref(n)) and (b.value or "").lower() == env.get("USERNAME", "").lower()
+        w.WTSFreeMemory(b)
+    except Exception: me = False
+    if not me or not os.environ.get("PROGOTIFY_EVENT") or not SELF.lower().endswith(".exe"): return {"on": False, "no": True}    # another person's admin account, or not the .exe
+    cmd = '"%s" --tray' % SELF; off = RUN + r"\Explorer\StartupApproved\Run"        # where Task Manager notes what it has switched off
+    try:
+        if want:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN + r"\Run", 0, winreg.KEY_SET_VALUE) as k: winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, cmd)
+        if want is not None:
+            for p in (off,) if want else (off, RUN + r"\Run"):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, p, 0, winreg.KEY_SET_VALUE) as k: winreg.DeleteValue(k, RUN_NAME)
+                except FileNotFoundError: pass
+        stop = rvals(rkey(winreg.HKEY_CURRENT_USER, off)).get(RUN_NAME)
+        return {"on": rvals(rkey(winreg.HKEY_CURRENT_USER, RUN + r"\Run")).get(RUN_NAME) == cmd and not (stop and stop[0] & 1)}
+    except OSError: return {"on": False}
+
 DEV = {"gen": 0, "l": None}
 def dev_find():
     try:
@@ -1217,6 +1241,8 @@ def serve(html):
                 if verb == "GET" and not rest: code, out = "200 OK", page_now()
                 elif verb == "GET" and rest == "widget":
                     code, out = "200 OK", WIDGET.replace("/*FONTS*/", "".join(re.findall(r"@font-face\{.*?\}", HTML))).replace("/*WIN*/0", "1").encode("utf-8")
+                elif verb == "GET" and rest == "login": code, out = "200 OK", json.dumps(login_state()).encode()
+                elif mine and rest in ("login/on", "login/off"): code, out = "200 OK", json.dumps(login_state(rest == "login/on")).encode()
                 elif verb == "GET" and rest == "live":          # stays connected while the page is open
                     c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\nretry: 2000\n\n")
                     with lock: PAGE["open"] += 1

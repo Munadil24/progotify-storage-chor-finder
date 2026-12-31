@@ -13,7 +13,9 @@ static const ISzAlloc alloc = { la, lf };
 static wchar_t self[1024], py[1200];
 static HANDLE done;
 static BOOL hidden_mode;                 /* --no-open: used by the tests, shows no window */
-int show_window(const wchar_t *url, const wchar_t *dll, const wchar_t *data, HANDLE process, void (*ready)(void));
+int show_window(const wchar_t *url, const wchar_t *dll, const wchar_t *data, HANDLE process, void (*ready)(void), int small_only);
+int wait_in_tray(void);
+static BOOL tray_mode;                   /* --tray: started together with Windows */
 static wchar_t dir[600], view[600];
 /* delete a folder of ours with everything in it; links are removed, never followed */
 static BOOL wipe(const wchar_t *p) {
@@ -104,7 +106,7 @@ static int start(const wchar_t *cmd) {
         u[n] = 0; MultiByteToWideChar(CP_UTF8, 0, u, -1, url, 300);
         _snwprintf(f, 700, L"%ls\\WebView2Loader.dll", dir);
         if (hidden_mode || !url[0]) FreeConsole();
-        else if (!show_window(url, f, view, pi.hProcess, ready)) {
+        else if (!show_window(url, f, view, pi.hProcess, ready, tray_mode)) {
             _snwprintf(args, 320, L"\"%ls\"", url);
             ShellExecuteW(NULL, L"open", L"explorer.exe", args, NULL, SW_SHOWNORMAL);     /* no WebView2: use the browser */
             FreeConsole();
@@ -119,6 +121,7 @@ int wmain(int argc, wchar_t **argv) {
     for (i = 1; i < argc; i++) {
         if (!wcscmp(argv[i], L"--elevated")) elevated = TRUE;
         else if (!wcscmp(argv[i], L"--no-admin")) noadmin = TRUE;
+        else if (!wcscmp(argv[i], L"--tray")) tray_mode = noadmin = TRUE;       /* no question about admin rights at every sign-in */
         else if (!wcscmp(argv[i], L"--no-open") || !wcscmp(argv[i], L"--serve")) { if (!wcscmp(argv[i], L"--no-open")) hidden_mode = TRUE; wcscat(extra, L" "); wcscat(extra, argv[i]); }
     }
     GetModuleFileNameW(NULL, self, 1024);
@@ -128,6 +131,14 @@ int wmain(int argc, wchar_t **argv) {
             GetWindowThreadProcessId(old, &pid); AllowSetForegroundWindow(pid);
             if (SendMessageTimeoutW(old, WM_APP + 2, 0, 0, SMTO_ABORTIFHUNG, 3000, &r) && r == 77) return 0;
         }
+        if ((old = FindWindowW(L"ProgotifyStorageChorWaiting", NULL)) != NULL) {
+            if (tray_mode) return 0;
+            SendMessageTimeoutW(old, WM_APP + 3, 0, 0, SMTO_ABORTIFHUNG, 3000, &r);       /* only waiting: this one takes over */
+        }
+    }
+    if (tray_mode) {
+        FreeConsole(); if (!wait_in_tray()) return 0;
+        AllocConsole(); freopen("CONOUT$", "w", stdout); freopen("CONIN$", "r", stdin);      /* the scan is shown as usual */
     }
     SetConsoleTitleW(L"Progotify Storage Chor Finder");
     if (!elevated && !noadmin && !IsUserAnAdmin()) {

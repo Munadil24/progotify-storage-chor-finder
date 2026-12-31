@@ -44,6 +44,17 @@ assert call("clean/0", post=True, headers={"X": "1"})[0] == 404
 
 w = call("widget")[1].decode("utf-8"); assert "const W=1" in w and "@font-face" in w and "/*FONTS*/" not in w and json.loads(call("progress")[1])["gen"] == gen
 
+# starting with Windows: off until asked for, and gone again when switched off
+RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+def entry():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN) as k: return winreg.QueryValueEx(k, "ProgotifyStorageChorFinder")[0]
+    except FileNotFoundError: return None
+assert json.loads(call("login")[1]) == {"on": False} and entry() is None, call("login")
+assert call("login/on", post=True, headers={"Origin": "http://evil.example"})[0] == 404 and entry() is None
+assert json.loads(call("login/on", post=True)[1])["on"] and entry() == '"%s" --tray' % exe and json.loads(call("login")[1])["on"]
+assert not json.loads(call("login/off", post=True)[1])["on"] and entry() is None; print("start with Windows: on and off again")
+
 app = next(a for a in data["apps"] if a["n"].endswith("ProgotifyDemoApp"))
 item = next(i for i in json.loads(call("plan")[1])["items"] if i["u"] == app["u"])
 assert item["z"] == 42 << 20 and not item["run"], item

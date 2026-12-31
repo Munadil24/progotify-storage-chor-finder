@@ -155,7 +155,7 @@ static void addTray(HWND h, HICON icon) {
     tray.hWnd = h; tray.uID = 1; tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP; tray.uCallbackMessage = TRAY; tray.hIcon = icon; GetWindowTextW(h, tray.szTip, 64);
     if (!Shell_NotifyIconW(NIM_ADD, &tray)) tray.hWnd = NULL;                    // no tray: closing the window ends the tool, as before
 }
-static int show(HMODULE lib, const wchar_t *url, const wchar_t *data, HANDLE process, void (*ready)(void)) {
+static int show(HMODULE lib, const wchar_t *url, const wchar_t *data, HANDLE process, void (*ready)(void), int small_only) {
     typedef HRESULT(STDAPICALLTYPE * Create)(PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions *, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *);
     typedef HRESULT(STDAPICALLTYPE * Version)(PCWSTR, LPWSTR *);
     LPWSTR ver = NULL; MSG m; WNDCLASSEXW c = {sizeof c};
@@ -178,13 +178,13 @@ static int show(HMODULE lib, const wchar_t *url, const wchar_t *data, HANDLE pro
     if (!win) return 0;
     look(win, 20, TRUE);                        // dark title bar
     SetEnvironmentVariableW(L"WEBVIEW2_DEFAULT_BACKGROUND_COLOR", L"FF080B07");
-    ShowWindow(win, SW_SHOW); SetForegroundWindow(win); UpdateWindow(win);
+    if (!small_only) { ShowWindow(win, SW_SHOW); SetForegroundWindow(win); UpdateWindow(win); }
     if (FAILED(create(NULL, data, NULL, &onenv))) state = -1;
     SetTimer(win, 1, 1000, NULL);
     ULONGLONG t0 = GetTickCount64(); bool told = false;
     while (state >= 0) {
         if (state == 0 && GetTickCount64() - t0 > 30000) { state = -1; break; }
-        if (state == 1 && !told) { told = true; ready(); addTray(win, c.hIconSm); }
+        if (state == 1 && !told) { told = true; ready(); addTray(win, c.hIconSm); if (small_only) { if (tray.hWnd) { ctl->put_IsVisible(FALSE); widget(); } else report(); } }
         BOOL g = GetMessageW(&m, NULL, 0, 0);
         if (g <= 0) return 1;
         TranslateMessage(&m); DispatchMessageW(&m);
@@ -194,12 +194,41 @@ static int show(HMODULE lib, const wchar_t *url, const wchar_t *data, HANDLE pro
     return 0;
 }
 
+// Started together with Windows: only the icon, nothing is unpacked or scanned yet. Returns 1 when the icon is clicked, 0 to end.
+static int woken;
+static LRESULT CALLBACK waiting(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (restarted && m == restarted) { Shell_NotifyIconW(NIM_ADD, &tray); return 0; }
+    if (m == TRAY && l == WM_LBUTTONUP) { woken = 1; DestroyWindow(h); return 0; }
+    if (m == TRAY && l == WM_RBUTTONUP) {
+        POINT p; HMENU u = CreatePopupMenu(); GetCursorPos(&p); if (!u) return 0;
+        AppendMenuW(u, MF_STRING, OPEN, L"খুলুন"); AppendMenuW(u, MF_STRING, QUIT, L"বন্ধ করুন");
+        SetForegroundWindow(h); int c = TrackPopupMenu(u, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, NULL); DestroyMenu(u);
+        if (c) { woken = c == OPEN; DestroyWindow(h); }
+        return 0;
+    }
+    if (m == QUIT) { DestroyWindow(h); return 77; }                             // the tool was started by hand: make room
+    if (m == WM_DESTROY) { if (tray.hWnd) Shell_NotifyIconW(NIM_DELETE, &tray); tray.hWnd = NULL; PostQuitMessage(0); return 0; }
+    return DefWindowProcW(h, m, w, l);
+}
+extern "C" int wait_in_tray(void) {
+    WNDCLASSEXW c = {sizeof c}; MSG m; HINSTANCE me = GetModuleHandleW(NULL);
+    c.lpfnWndProc = waiting; c.hInstance = me; c.lpszClassName = L"ProgotifyStorageChorWaiting"; RegisterClassExW(&c);
+    HWND h = CreateWindowExW(0, c.lpszClassName, L"Progotify \x09b8\x09cd\x099f\x09cb\x09b0\x09c7\x099c \x099a\x09cb\x09b0 Finder", WS_OVERLAPPED, 0, 0, 0, 0, NULL, NULL, me, NULL);
+    if (!h) return 0;
+    HICON icon = (HICON)LoadImageW(me, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    addTray(h, icon);
+    for (int i = 0; !tray.hWnd && i < 60; i++) { Sleep(1000); addTray(h, icon); }     // right after sign-in the taskbar may not be there yet
+    if (!tray.hWnd) DestroyWindow(h);
+    while (GetMessageW(&m, NULL, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
+    return woken;
+}
+
 // Returns 0 if WebView2 cannot be used here. Otherwise returns 1 after the person closes the window.
-extern "C" int show_window(const wchar_t *url, const wchar_t *dll, const wchar_t *data, HANDLE process, void (*ready)(void)) {
+extern "C" int show_window(const wchar_t *url, const wchar_t *dll, const wchar_t *data, HANDLE process, void (*ready)(void), int small_only) {
     HMODULE lib = LoadLibraryExW(dll, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!lib) return 0;
     int r = 0;
-    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) { r = show(lib, url, data, process, ready); CoUninitialize(); }
+    if (SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED))) { r = show(lib, url, data, process, ready, small_only); CoUninitialize(); }
     FreeLibrary(lib);                   // otherwise the file stays in use and the temporary folder cannot be removed
     return r;
 }

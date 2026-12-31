@@ -27,7 +27,7 @@
 - **For developers:** finds `node_modules`, `build`, `.next`, `target`, `venv` and similar folders in your projects and removes the ones you pick.
 - **Its own window**, so your browser can stay closed while its cache is cleaned. Open apps are listed with the program that is running and a button to close them.
 - **Menu bar widget (Mac):** click the drive icon in the menu bar to see how much cache and log data can go, and clean it from there. The app stays in the menu bar when you close its window; quit it from the widget or with Cmd+Q. It can start at login if you turn that on, and scans only once you open it.
-- **Tray widget (Windows):** click the icon next to the clock (it may be behind the **^** arrow) to see what can go and clean it from there. The tool stays in the tray when you press X; right-click the icon to quit.
+- **Tray widget (Windows):** click the icon next to the clock (it may be behind the **^** arrow) to see what can go and clean it from there. The tool stays in the tray when you press X; right-click the icon to quit. Tick the box in the widget to have it wait in the tray after sign-in; it then runs without admin rights and scans only when you click the icon.
 - **Refresh button:** measures everything again after you delete or uninstall something by hand. It scans only when you press it.
 - **Orphaned folders** left behind by programs you removed.
 - **One small file.** No Python needed, works offline and sends nothing anywhere.
