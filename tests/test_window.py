@@ -43,6 +43,11 @@ def until(f, what, s=30):
     while not f():
         assert time.time() - t1 < s and p.poll() is None, what
         time.sleep(.2)
+def ended(q):                                                   # tells what is still there instead of just failing
+    try: return q.wait(40)
+    except subprocess.TimeoutExpired:
+        for n in (os.path.basename(exe), "python.exe", "msedgewebview2.exe"): print(subprocess.run(["tasklist", "/v", "/fi", "imagename eq " + n, "/fo", "csv", "/nh"], capture_output=True, text=True, errors="replace").stdout.strip())
+        print("window:", u.FindWindowW("ProgotifyStorageChorFinder", None), "left:", left()); sys.stdout.flush(); raise
 picture(h, "report", 60)
 
 # X leaves it in the tray; a click on the icon opens and closes the widget (messages as Windows sends them)
@@ -53,7 +58,7 @@ assert seen(small()) and not seen(h); u.PostMessageW(h, TRAY, 1, CLICK); until(l
 u.PostMessageW(h, TRAY, 1, CLICK); until(lambda: seen(small()), "the widget did not open again")
 q = subprocess.Popen([exe, "--no-admin"], creationflags=subprocess.CREATE_NEW_CONSOLE); assert q.wait(20) == 0; until(lambda: seen(h), "a second start did not bring the window back"); print("tray, widget and second start work")
 u.PostMessageW(h, QUIT, 0, 0)
-p.wait(40); print("closed; left behind:", [(d, os.listdir(d)) for d in left()]); assert not left()
+ended(p); print("closed; left behind:", [(d, os.listdir(d)) for d in left()]); assert not left()
 
 # started together with Windows: only an icon, no scan, until somebody clicks it; then the widget, not the report
 wait = lambda: u.FindWindowW("ProgotifyStorageChorWaiting", None); main = lambda: u.FindWindowW("ProgotifyStorageChorFinder", None)
@@ -61,7 +66,7 @@ def tray(): return subprocess.Popen([exe, "--tray"], creationflags=subprocess.CR
 p = tray(); until(wait, "it does not wait in the tray"); time.sleep(5); assert p.poll() is None and not main() and not left(), "it did more than wait"
 q = tray(); assert q.wait(20) == 0 and p.poll() is None                         # one is enough
 u.PostMessageW(wait(), TRAY, 1, CLICK); until(lambda: seen(small()), "the click did not open the widget", 900); assert not seen(main()) and not wait(); picture(small(), "waiting", 300)
-u.PostMessageW(main(), QUIT, 0, 0); assert p.wait(40) == 0 and not left()
+u.PostMessageW(main(), QUIT, 0, 0); assert ended(p) == 0 and not left()
 p = tray(); until(wait, "it does not wait in the tray"); q, p0 = p, p; p = subprocess.Popen([exe, "--no-admin"], creationflags=subprocess.CREATE_NEW_CONSOLE); assert p0.wait(20) == 0
-until(lambda: seen(main()), "started by hand, the window did not open", 900); u.PostMessageW(main(), QUIT, 0, 0); p.wait(40); assert not left(); print("waiting in the tray works")
+until(lambda: seen(main()), "started by hand, the window did not open", 900); u.PostMessageW(main(), QUIT, 0, 0); ended(p); assert not left(); print("waiting in the tray works")
 print("OK")

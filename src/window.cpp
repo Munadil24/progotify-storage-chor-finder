@@ -20,6 +20,7 @@ static NOTIFYICONDATAW tray = {sizeof tray};
 static UINT restarted;                          // Explorer started again and has forgotten our icon
 static ULONGLONG hidden;                        // when the widget was last hidden
 static int dpi = 96;
+static bool leaving;                            // closed while WebView2 was still starting
 static const wchar_t *address;
 static HANDLE helper;
 static int state;                       // 0 starting, 1 page shown, -1 failed
@@ -127,21 +128,23 @@ static void menu() {
     if (c) PostMessageW(win, c, 0, 0);
 }
 
+// WebView2 must not lose its window while it is still starting: the tool would hang. Until then the window only hides.
+static void leave(HWND h) { if (state) DestroyWindow(h); else { leaving = true; ShowWindow(h, SW_HIDE); } }
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (restarted && m == restarted) { if (tray.hWnd) { tray.uFlags &= ~NIF_INFO; Shell_NotifyIconW(NIM_ADD, &tray); } return 0; }
     switch (m) {
     case WM_SIZE: fit(h, ctl); return 0;
     case TRAY: if (l == WM_LBUTTONUP) widget(); else if (l == WM_RBUTTONUP) menu(); else if (l == NIN_BALLOONUSERCLICK) widget(); return 0;
-    case OPEN: report(); return 77;
-    case QUIT: DestroyWindow(h); return 0;
+    case OPEN: if (leaving) return 0; report(); return 77;
+    case QUIT: leave(h); return 0;
     case WM_CLOSE:                                                              // stays in the tray, and says so the first time
-        if (!tray.hWnd) break;
+        if (!tray.hWnd) { leave(h); return 0; }
         ShowWindow(h, SW_HIDE); if (ctl) ctl->put_IsVisible(FALSE);
         if (!tray.szInfo[0]) { tray.uFlags |= NIF_INFO; tray.dwInfoFlags = NIIF_INFO; lstrcpynW(tray.szInfoTitle, tray.szTip, 64); lstrcpynW(tray.szInfo, L"টুলটা এখানে চালু আছে। আইকনে চাপলে ক্যাশ খালি করা যাবে, পুরো বন্ধ করতে ডান বাটনে চাপুন।", 256); Shell_NotifyIconW(NIM_MODIFY, &tray); }
         return 0;
     case WM_SETFOCUS: if (ctl) ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); return 0;
     case WM_GETMINMAXINFO: ((MINMAXINFO *)l)->ptMinTrackSize = {420, 480}; return 0;
-    case WM_TIMER: if (WaitForSingleObject(helper, 0) == WAIT_OBJECT_0) DestroyWindow(h); return 0;
+    case WM_TIMER: if (WaitForSingleObject(helper, 0) == WAIT_OBJECT_0) leave(h); return 0;
     case WM_DPICHANGED: { RECT *r = (RECT *)l; SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); return 0; }
     case WM_DESTROY: if (tray.hWnd) { Shell_NotifyIconW(NIM_DELETE, &tray); tray.hWnd = NULL; } if (pop) { DestroyWindow(pop); pop = NULL; } if (web) { web->Release(); web = NULL; } if (ctl) { ctl->Close(); ctl->Release(); ctl = NULL; } PostQuitMessage(0); return 0;
     }
@@ -184,6 +187,7 @@ static int show(HMODULE lib, const wchar_t *url, const wchar_t *data, HANDLE pro
     ULONGLONG t0 = GetTickCount64(); bool told = false;
     while (state >= 0) {
         if (state == 0 && GetTickCount64() - t0 > 30000) { state = -1; break; }
+        if (state == 1 && leaving) { ready(); DestroyWindow(win); leaving = false; told = true; }
         if (state == 1 && !told) { told = true; ready(); addTray(win, c.hIconSm); if (small_only) { if (tray.hWnd) { ctl->put_IsVisible(FALSE); widget(); } else report(); } }
         BOOL g = GetMessageW(&m, NULL, 0, 0);
         if (g <= 0) return 1;
@@ -191,7 +195,7 @@ static int show(HMODULE lib, const wchar_t *url, const wchar_t *data, HANDLE pro
     }
     DestroyWindow(win);
     while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) ;
-    return 0;
+    return leaving;                             // already closed by the person: do not open the browser instead
 }
 
 // Started together with Windows: only the icon, nothing is unpacked or scanned yet. Returns 1 when the icon is clicked, 0 to end.
