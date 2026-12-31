@@ -48,9 +48,9 @@ def pages(name):
 
 def script():
     """The whole tool as one Python script: scanner + worker + report page."""
-    worker, page = read(SRC / "worker.py"), pages("report.html")
-    assert "'''" not in worker + page
-    s = read(SRC / "scanner.py").replace("@@WORKER@@", worker).replace("@@HTML@@", page)
+    worker, page, widget = read(SRC / "worker.py"), pages("report.html"), read(SRC / "widget.html")     # the widget takes its fonts from the report
+    assert "'''" not in worker + page + widget
+    s = read(SRC / "scanner.py").replace("@@WORKER@@", worker).replace("@@HTML@@", page).replace("@@WIDGET@@", widget)
     compile(s, "storage_chor_finder", "exec")
     assert MARK not in s.encode()
     return s
@@ -98,7 +98,7 @@ def mac():
     run("clang++", "-std=c++17", "-fobjc-arc", "-Os", "-Wall", "-arch", "arm64", "-arch", "x86_64", "-mmacosx-version-min=" + MAC_MIN, code / "main.mm", code / "engine.cpp",
         "-framework", "Cocoa", "-framework", "WebKit", "-framework", "Security", "-framework", "ServiceManagement", "-Wl,-dead_strip", "-o", program)
     run("strip", "-x", program)
-    (res / "report.html").write_text(pages("report.html"), encoding="utf-8"); [(res / f).write_text(pages("mac/" + f), encoding="utf-8") for f in ("loading.html", "widget.html")]
+    (res / "report.html").write_text(pages("report.html"), encoding="utf-8"); (res / "loading.html").write_text(pages("mac/loading.html"), encoding="utf-8"); (res / "widget.html").write_text(pages("widget.html"), encoding="utf-8")
     shutil.copy(ASSETS / "icon.icns", res); shutil.copy(ROOT / "LICENSE", res)
     with open(app / "Contents/Info.plist", "wb") as f:
         plistlib.dump({"CFBundleName": "Storage Chor Finder", "CFBundleDisplayName": "Progotify Storage Chor Finder", "CFBundleIdentifier": "com.progotify.storage-chor-finder", "CFBundleExecutable": "StorageChorFinder",

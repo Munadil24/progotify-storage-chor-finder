@@ -1,5 +1,6 @@
 // The tool's own window. Shows the report with WebView2, the web view that comes with Windows,
-// so the person's browser can stay closed while its cache is cleaned.
+// so the person's browser can stay closed while its cache is cleaned. Closing it leaves an icon in the tray,
+// which opens a small window, the widget, for cleaning without the report.
 #include <windows.h>
 #include <shellapi.h>
 #include <objbase.h>
@@ -9,8 +10,16 @@ static const IID ID_ENV = {0x4e8a3389, 0xc9d8, 0x4bd2, {0xb6, 0xb5, 0x12, 0x4f, 
 static const IID ID_CTL = {0x6c4819f3, 0xc9b7, 0x4260, {0x81, 0x27, 0xc9, 0xf5, 0xbd, 0xe7, 0xf6, 0x8c}};
 static const IID ID_NEW = {0xd4c185fe, 0xc81c, 0x4989, {0x97, 0xaf, 0x2d, 0x3f, 0xa7, 0xab, 0x56, 0x51}};
 
-static HWND win;
-static ICoreWebView2Controller *ctl;
+static const IID ID_MSG = {0x57213f19, 0x00e6, 0x49fa, {0x8e, 0x07, 0x89, 0x8e, 0xa0, 0x1e, 0xcb, 0xd2}};
+
+enum { TRAY = WM_APP + 1, OPEN, QUIT };         // OPEN also comes from a second copy that was started, see launcher.c
+static HWND win, pop;                           // the report and the widget
+static ICoreWebView2Environment *web;
+static ICoreWebView2Controller *ctl, *popctl;
+static NOTIFYICONDATAW tray = {sizeof tray};
+static UINT restarted;                          // Explorer started again and has forgotten our icon
+static ULONGLONG hidden;                        // when the widget was last hidden
+static int dpi = 96;
 static const wchar_t *address;
 static HANDLE helper;
 static int state;                       // 0 starting, 1 page shown, -1 failed
@@ -24,7 +33,18 @@ template <class T, const IID &ID> struct Handler : T {      // these objects liv
     }
 };
 static int least(int a, int b) { return a < b ? a : b; }
-static void fit() { RECT r; if (ctl) { GetClientRect(win, &r); ctl->put_Bounds(r); } }
+static void look(HWND h, DWORD what, DWORD value) {          // how Windows draws the frame; older versions ignore it
+    typedef HRESULT(WINAPI * Set)(HWND, DWORD, LPCVOID, DWORD); HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (dwm) { Set d = (Set)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute"); if (d) d(h, what, &value, sizeof value); }
+}
+static void fit(HWND h, ICoreWebView2Controller *c) { RECT r; if (c) { GetClientRect(h, &r); c->put_Bounds(r); } }
+static void run(ICoreWebView2Controller *c, const wchar_t *js) { ICoreWebView2 *v = NULL; if (c && SUCCEEDED(c->get_CoreWebView2(&v)) && v) { v->ExecuteScript(js, NULL); v->Release(); } }
+static void report() {
+    if (ctl) ctl->put_IsVisible(TRUE);
+    ShowWindow(win, IsIconic(win) ? SW_RESTORE : SW_SHOW); SetForegroundWindow(win);
+    run(ctl, L"sync()");                        // the widget may have cleaned meanwhile
+}
+static void hide() { if (pop && IsWindowVisible(pop)) { hidden = GetTickCount64(); ShowWindow(pop, SW_HIDE); if (popctl) popctl->put_IsVisible(FALSE); } }
 
 static struct : Handler<ICoreWebView2NewWindowRequestedEventHandler, ID_NEW> {       // links open in the normal browser
     HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *, ICoreWebView2NewWindowRequestedEventArgs *a) override {
@@ -34,11 +54,31 @@ static struct : Handler<ICoreWebView2NewWindowRequestedEventHandler, ID_NEW> {  
         CoTaskMemFree(u); return S_OK;
     }
 } onlink;
+static struct : Handler<ICoreWebView2WebMessageReceivedEventHandler, ID_MSG> {              // the buttons of the widget
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *a) override {
+        LPWSTR s = NULL; if (FAILED(a->TryGetWebMessageAsString(&s)) || !s) return S_OK;
+        if (!wcscmp(s, L"quit")) PostMessageW(win, QUIT, 0, 0);
+        else if (!wcscmp(s, L"window") || !wcscmp(s, L"window/dev")) { hide(); report(); if (s[6]) run(ctl, L"!scan&&!$('dlg').open&&devs(),0"); }
+        CoTaskMemFree(s); return S_OK;
+    }
+} onmessage;
+static struct : Handler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, ID_CTL> {
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Controller *c) override {
+        ICoreWebView2 *v = NULL; ICoreWebView2Settings *s = NULL; EventRegistrationToken t; wchar_t u[400];
+        if (FAILED(hr) || !c || FAILED(c->get_CoreWebView2(&v)) || !v) { DestroyWindow(pop); pop = NULL; return S_OK; }
+        popctl = c; c->AddRef(); fit(pop, c);
+        if (SUCCEEDED(v->get_Settings(&s)) && s) { s->put_AreDevToolsEnabled(FALSE); s->put_AreDefaultContextMenusEnabled(FALSE); s->put_IsStatusBarEnabled(FALSE); s->Release(); }
+        v->add_WebMessageReceived(&onmessage, &t); v->add_NewWindowRequested(&onlink, &t);
+        lstrcpynW(u, address, 380); lstrcatW(u, L"widget"); v->Navigate(u); v->Release();
+        c->put_IsVisible(IsWindowVisible(pop)); c->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+        return S_OK;
+    }
+} onpop;
 static struct : Handler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, ID_CTL> {
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Controller *c) override {
         ICoreWebView2 *v = NULL; ICoreWebView2Settings *s = NULL; EventRegistrationToken t;
         if (FAILED(hr) || !c) { state = -1; return S_OK; }
-        ctl = c; c->AddRef(); fit();
+        ctl = c; c->AddRef(); fit(win, c);
         if (FAILED(c->get_CoreWebView2(&v)) || !v) { state = -1; return S_OK; }
         if (SUCCEEDED(v->get_Settings(&s)) && s) { s->put_AreDevToolsEnabled(FALSE); s->put_IsStatusBarEnabled(FALSE); s->Release(); }
         v->add_NewWindowRequested(&onlink, &t);
@@ -49,23 +89,72 @@ static struct : Handler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandle
 } onctl;
 static struct : Handler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler, ID_ENV> {
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Environment *e) override {
-        if (FAILED(hr) || !e || FAILED(e->CreateCoreWebView2Controller(win, &onctl))) state = -1;
+        if (FAILED(hr) || !e || FAILED(e->CreateCoreWebView2Controller(win, &onctl))) { state = -1; return S_OK; }
+        web = e; e->AddRef();
         return S_OK;
     }
 } onenv;
 
-static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+static LRESULT CALLBACK popproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
-    case WM_SIZE: fit(); return 0;
+    case WM_SIZE: fit(h, popctl); return 0;
+    case WM_ACTIVATE: if (LOWORD(w) == WA_INACTIVE) hide(); return 0;           // a click anywhere else
+    case WM_SETFOCUS: if (popctl) popctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); return 0;
+    case WM_CLOSE: hide(); return 0;
+    case WM_DESTROY: if (popctl) { popctl->Close(); popctl->Release(); popctl = NULL; } return 0;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+static void widget() {
+    if (pop && IsWindowVisible(pop)) { hide(); return; }
+    if (GetTickCount64() - hidden < 400) return;                                // this very click on the icon has just hidden it
+    RECT a; POINT p; SystemParametersInfoW(SPI_GETWORKAREA, 0, &a, 0); GetCursorPos(&p);
+    int W = MulDiv(340, dpi, 96), H = least(MulDiv(460, dpi, 96), a.bottom - a.top), gap = MulDiv(10, dpi, 96);
+    int x = least(p.x - W / 2, a.right - W - gap), y = p.y < (a.top + a.bottom) / 2 ? a.top + gap : a.bottom - H - gap;       // the taskbar may be at the top
+    if (x < a.left + gap) x = a.left + gap;
+    if (!pop) {
+        pop = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"ProgotifyStorageChorWidget", tray.szTip, WS_POPUP, x, y, W, H, NULL, NULL, GetModuleHandleW(NULL), NULL);
+        if (!pop) return;
+        look(pop, 33, 2);                       // round corners
+        if (FAILED(web->CreateCoreWebView2Controller(pop, &onpop))) { DestroyWindow(pop); pop = NULL; return; }
+    } else { SetWindowPos(pop, HWND_TOPMOST, x, y, W, H, SWP_NOACTIVATE); if (popctl) popctl->put_IsVisible(TRUE); run(popctl, L"show()"); }
+    ShowWindow(pop, SW_SHOW); SetForegroundWindow(pop);
+}
+static void menu() {
+    POINT p; HMENU m = CreatePopupMenu(); GetCursorPos(&p); if (!m) return;
+    AppendMenuW(m, MF_STRING, OPEN, L"পুরো রিপোর্ট"); AppendMenuW(m, MF_STRING, QUIT, L"বন্ধ করুন");
+    SetForegroundWindow(win); int c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, win, NULL); DestroyMenu(m);
+    if (c) PostMessageW(win, c, 0, 0);
+}
+
+static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (restarted && m == restarted) { if (tray.hWnd) { tray.uFlags &= ~NIF_INFO; Shell_NotifyIconW(NIM_ADD, &tray); } return 0; }
+    switch (m) {
+    case WM_SIZE: fit(h, ctl); return 0;
+    case TRAY: if (l == WM_LBUTTONUP) widget(); else if (l == WM_RBUTTONUP) menu(); else if (l == NIN_BALLOONUSERCLICK) widget(); return 0;
+    case OPEN: report(); return 77;
+    case QUIT: DestroyWindow(h); return 0;
+    case WM_CLOSE:                                                              // stays in the tray, and says so the first time
+        if (!tray.hWnd) break;
+        ShowWindow(h, SW_HIDE); if (ctl) ctl->put_IsVisible(FALSE);
+        if (!tray.szInfo[0]) { tray.uFlags |= NIF_INFO; tray.dwInfoFlags = NIIF_INFO; lstrcpynW(tray.szInfoTitle, tray.szTip, 64); lstrcpynW(tray.szInfo, L"টুলটা এখানে চালু আছে। আইকনে চাপলে ক্যাশ খালি করা যাবে, পুরো বন্ধ করতে ডান বাটনে চাপুন।", 256); Shell_NotifyIconW(NIM_MODIFY, &tray); }
+        return 0;
     case WM_SETFOCUS: if (ctl) ctl->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC); return 0;
     case WM_GETMINMAXINFO: ((MINMAXINFO *)l)->ptMinTrackSize = {420, 480}; return 0;
     case WM_TIMER: if (WaitForSingleObject(helper, 0) == WAIT_OBJECT_0) DestroyWindow(h); return 0;
     case WM_DPICHANGED: { RECT *r = (RECT *)l; SetWindowPos(h, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); return 0; }
-    case WM_DESTROY: if (ctl) { ctl->Close(); ctl->Release(); ctl = NULL; } PostQuitMessage(0); return 0;
+    case WM_DESTROY: if (tray.hWnd) { Shell_NotifyIconW(NIM_DELETE, &tray); tray.hWnd = NULL; } if (pop) { DestroyWindow(pop); pop = NULL; } if (web) { web->Release(); web = NULL; } if (ctl) { ctl->Close(); ctl->Release(); ctl = NULL; } PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, w, l);
 }
 
+static void addTray(HWND h, HICON icon) {
+    typedef BOOL(WINAPI * Allow)(HWND, UINT, DWORD, void *); Allow allow = (Allow)(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"), "ChangeWindowMessageFilterEx");
+    restarted = RegisterWindowMessageW(L"TaskbarCreated");
+    if (allow) { allow(h, restarted, 1, NULL); allow(h, TRAY, 1, NULL); allow(h, OPEN, 1, NULL); }      // from programs without admin rights too
+    tray.hWnd = h; tray.uID = 1; tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP; tray.uCallbackMessage = TRAY; tray.hIcon = icon; GetWindowTextW(h, tray.szTip, 64);
+    if (!Shell_NotifyIconW(NIM_ADD, &tray)) tray.hWnd = NULL;                    // no tray: closing the window ends the tool, as before
+}
 static int show(HMODULE lib, const wchar_t *url, const wchar_t *data, HANDLE process, void (*ready)(void)) {
     typedef HRESULT(STDAPICALLTYPE * Create)(PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions *, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler *);
     typedef HRESULT(STDAPICALLTYPE * Version)(PCWSTR, LPWSTR *);
@@ -80,15 +169,14 @@ static int show(HMODULE lib, const wchar_t *url, const wchar_t *data, HANDLE pro
     c.hIcon = (HICON)LoadImageW(me, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
     c.hIconSm = (HICON)LoadImageW(me, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
     RegisterClassExW(&c);
-    HDC dc = GetDC(NULL); int dpi = GetDeviceCaps(dc, LOGPIXELSX); ReleaseDC(NULL, dc);
+    WNDCLASSEXW q = c; q.lpfnWndProc = popproc; q.lpszClassName = L"ProgotifyStorageChorWidget"; RegisterClassExW(&q);
+    HDC dc = GetDC(NULL); dpi = GetDeviceCaps(dc, LOGPIXELSX); ReleaseDC(NULL, dc);
     RECT a; SystemParametersInfoW(SPI_GETWORKAREA, 0, &a, 0);
     int W = least(MulDiv(1360, dpi, 96), (a.right - a.left) * 94 / 100), H = least(MulDiv(900, dpi, 96), (a.bottom - a.top) * 94 / 100);
     win = CreateWindowExW(0, c.lpszClassName, L"Progotify \x09b8\x09cd\x099f\x09cb\x09b0\x09c7\x099c \x099a\x09cb\x09b0 Finder", WS_OVERLAPPEDWINDOW,
                           a.left + (a.right - a.left - W) / 2, a.top + (a.bottom - a.top - H) / 2, W, H, NULL, NULL, me, NULL);
     if (!win) return 0;
-    typedef HRESULT(WINAPI * Dark)(HWND, DWORD, LPCVOID, DWORD); BOOL on = TRUE;
-    HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (dwm) { Dark d = (Dark)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute"); if (d) d(win, 20, &on, sizeof on); }
+    look(win, 20, TRUE);                        // dark title bar
     SetEnvironmentVariableW(L"WEBVIEW2_DEFAULT_BACKGROUND_COLOR", L"FF080B07");
     ShowWindow(win, SW_SHOW); SetForegroundWindow(win); UpdateWindow(win);
     if (FAILED(create(NULL, data, NULL, &onenv))) state = -1;
@@ -96,7 +184,7 @@ static int show(HMODULE lib, const wchar_t *url, const wchar_t *data, HANDLE pro
     ULONGLONG t0 = GetTickCount64(); bool told = false;
     while (state >= 0) {
         if (state == 0 && GetTickCount64() - t0 > 30000) { state = -1; break; }
-        if (state == 1 && !told) { told = true; ready(); }
+        if (state == 1 && !told) { told = true; ready(); addTray(win, c.hIconSm); }
         BOOL g = GetMessageW(&m, NULL, 0, 0);
         if (g <= 0) return 1;
         TranslateMessage(&m); DispatchMessageW(&m);

@@ -122,6 +122,13 @@ int wmain(int argc, wchar_t **argv) {
         else if (!wcscmp(argv[i], L"--no-open") || !wcscmp(argv[i], L"--serve")) { if (!wcscmp(argv[i], L"--no-open")) hidden_mode = TRUE; wcscat(extra, L" "); wcscat(extra, argv[i]); }
     }
     GetModuleFileNameW(NULL, self, 1024);
+    if (!hidden_mode && !elevated) {        /* already in the tray: show that one instead of starting another */
+        HWND old = FindWindowW(L"ProgotifyStorageChorFinder", NULL); DWORD_PTR r = 0; DWORD pid;
+        if (old) {
+            GetWindowThreadProcessId(old, &pid); AllowSetForegroundWindow(pid);
+            if (SendMessageTimeoutW(old, WM_APP + 2, 0, 0, SMTO_ABORTIFHUNG, 3000, &r) && r == 77) return 0;
+        }
+    }
     SetConsoleTitleW(L"Progotify Storage Chor Finder");
     if (!elevated && !noadmin && !IsUserAnAdmin()) {
         printf("\n  Asking for administrator permission...\n");

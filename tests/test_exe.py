@@ -33,12 +33,16 @@ def call(path="", post=False, headers=None, base_url=None):
         with urllib.request.urlopen(r, timeout=120) as f: return f.status, f.read()
     except urllib.error.HTTPError as e: return e.code, b""
 
+# a real report window stays connected; without one the helper ends itself after 90 seconds, however busy a slow computer still is
+live = urllib.request.urlopen(url + "live", timeout=60)
 html = call()[1].decode("utf-8"); data = json.loads(re.search(r"let D=(.*);\n", html).group(1)); gen = data["gen"]
 print("programs found:", sum(a["t"] == "app" for a in data["apps"]), "| scanned:", data["files"], "in", data["secs"], "s | denied:", data["denied"])
 assert "Progotify" in html and data["files"] > 0
 assert call("", base_url=origin + "/")[0] == 404                                    # no secret, no page
 assert call("clean/0", post=True, headers={"Origin": "http://evil.example"})[0] == 404   # other sites cannot press the button
 assert call("clean/0", post=True, headers={"X": "1"})[0] == 404
+
+w = call("widget")[1].decode("utf-8"); assert "const W=1" in w and "@font-face" in w and "/*FONTS*/" not in w and json.loads(call("progress")[1])["gen"] == gen
 
 app = next(a for a in data["apps"] if a["n"].endswith("ProgotifyDemoApp"))
 item = next(i for i in json.loads(call("plan")[1])["items"] if i["u"] == app["u"])
@@ -122,7 +126,8 @@ assert call(todo, post=True)[0] == 204; r = finish(); assert r["z"] == 9 << 20 a
 assert not os.path.exists(dev + r"\web\node_modules") and os.path.exists(dev + r"\web\src\index.js") and os.path.exists(dev + r"\web\build\mine") and os.path.exists(dev + r"\api\node_modules\big")
 assert call(todo, post=True)[0] == 409; q.kill(); q.wait(); shutil.rmtree(dev); print("developer clean-up: removed only what was chosen, busy project left alone")
 shutil.rmtree(base)
-p.kill(); time.sleep(100)                                     # the helper of this run stops by itself when no page is open
+live.close(); time.sleep(20)                                  # the helper stops by itself when no page is open, and the .exe with it
+assert p.poll() is not None, "the helper did not stop"
 args = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_window.py"), exe]
 if os.environ.get("GITHUB_ACTIONS"):
     subprocess.run([sys.executable, "-m", "pip", "install", "-q", "pillow"], check=True); args.append(os.path.join(os.environ["RUNNER_TEMP"], "window.png"))

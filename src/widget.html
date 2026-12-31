@@ -13,21 +13,23 @@ footer{display:flex;justify-content:space-between;align-items:center;color:var(-
 <script>
 const $=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e},wait=t=>new Promise(f=>setTimeout(f,t));
 const hs=b=>{const u=['B','KB','MB','GB','TB'];let i=0;while(b>=1000&&i<4){b/=1024;i++}return b.toFixed(i<2?0:i==2?(b<10?1:0):b<10?2:1)+' '+u[i]},cnt=n=>n.toLocaleString('en-IN');
+const W=/*WIN*/0,tell=c=>W?chrome.webview.postMessage(c):post(c);     // Windows: straight to the window that shows this page
 let gen=0,turn=0,deleting=0;const get=async u=>{const r=await fetch(u,{cache:'no-store'});if(!r.ok)throw r.status;return r.json()},post=u=>fetch(u,{method:'POST',headers:{'X-Scan':gen}});
 function face(k,z,s,go,f){$('k').textContent=k;$('z').textContent=z;$('s').textContent=s;$('go').textContent=go;$('go').disabled=!f;$('go').onclick=f||null}
 const oops=()=>face('হিসাব করা যায়নি','','আবার চেষ্টা করুন।','আবার হিসাব করুন',again);
 // Until nothing else is going on: the first scan, or something started in the big window.
 async function quiet(me){for(;;){const r=await get('progress');if(me!=turn)throw'old';if(!['scan','run','rescan','refresh','dev'].includes(r.state))return r;face(r.state=='run'?'মোছা হচ্ছে…':'হিসাব করা হচ্ছে…',r.state=='run'?hs(r.z):'',r.files?cnt(r.files)+'টি ফাইল দেখা হয়েছে':'','একটু অপেক্ষা করুন');await wait(400)}}
-async function show(){if(deleting)return;const me=++turn;$('l').replaceChildren();face('হিসাব করা হচ্ছে…','','','একটু অপেক্ষা করুন');get('login').then(r=>$('lg').checked=r.on).catch(()=>{});
+async function show(){if(deleting)return;const me=++turn;$('l').replaceChildren();face('হিসাব করা হচ্ছে…','','','একটু অপেক্ষা করুন');if(!W)get('login').then(r=>$('lg').checked=r.on).catch(()=>{});
 try{gen=(await quiet(me)).gen;const P=await get('plan');if(me!=turn)return;const box=[];
-const sum=()=>{const L=box.filter(b=>b.c.checked),z=L.reduce((t,b)=>t+b.x.z,0);face('নিরাপদে খালি করা যায়',hs(z),'ক্যাশ ও লগ। Trash-এ যাবে না, ফেরত আনা যাবে না।',L.length?'খালি করুন':'কিছু বাছাই করা নেই',L.length?()=>clean(L.map(b=>b.x)):null)};
-if(!P.items.length)return face('সব পরিষ্কার','0 B','মোছার মতো ক্যাশ বা লগ এখন নেই।','আবার হিসাব করুন',again);
+const sum=()=>{const L=box.filter(b=>b.c.checked),z=L.reduce((t,b)=>t+b.x.z,0);face('নিরাপদে খালি করা যায়',hs(z),W?'ক্যাশ, লগ ও পুরনো টেম্প ফাইল। মুছলে ফেরত আনা যাবে না।':'ক্যাশ ও লগ। Trash-এ যাবে না, ফেরত আনা যাবে না।',L.length?'খালি করুন':'কিছু বাছাই করা নেই',L.length?()=>clean(L.map(b=>b.x)):null)};
+if(!P.items.length)return face('সব পরিষ্কার','0 B','মোছার মতো কিছু এখন নেই।','আবার হিসাব করুন',again);
 $('l').replaceChildren(...P.items.map(x=>{const l=el('label','it'+(x.run?' off':'')),c=el('input'),s=el('span','',x.n);c.type='checkbox';c.checked=!x.run;c.disabled=!!x.run;c.onchange=sum;if(x.run)s.append(el('small','','চালু আছে, তাই বাদ'));l.append(c,s,el('b','',hs(x.z)));box.push({x,c});return l}));sum()}catch(e){if(e!='old'&&me==turn)oops()}}
 async function again(){try{await post('refresh')}catch(e){}show()}
 async function clean(L){const me=++turn;deleting=1;$('l').replaceChildren();face('মোছা হচ্ছে…','0 B','','একটু অপেক্ষা করুন');
 try{const q=await post('clean/'+L.map(x=>x.u).join());if(q.status==409){deleting=0;return show()}if(!q.ok)throw 0;const r=await quiet(me);if(r.state!='done')throw 0;const no=r.items.filter(x=>x.run),sk=r.items.reduce((t,x)=>t+x.s,0);
-face('জায়গা খালি হলো',hs(r.z),`ডিস্কে এখন ফাঁকা ${hs(r.after)}`,'ঠিক আছে',show);$('l').replaceChildren(...r.items.filter(x=>x.z).map(x=>{const l=el('div','it');l.append(el('span','','✓'),el('span','',x.n),el('b','',hs(x.z)));return l}),...(no.length?[el('p','','চালু থাকায় বাদ গেছে: '+no.map(x=>x.n).join(', '))]:[]),...(sk?[el('p','',`অনুমতি ছিল না বলে ${cnt(sk)}টি ফাইল বা ফোল্ডার রেখে দেওয়া হয়েছে।`)]:[]))}catch(e){oops()}deleting=0}
-$('dv').onclick=()=>post('window/dev');$('fu').onclick=()=>post('window');$('qt').onclick=()=>post('quit');
+face('জায়গা খালি হলো',hs(r.z),`ডিস্কে এখন ফাঁকা ${hs(r.after)}`,'ঠিক আছে',show);$('l').replaceChildren(...r.items.filter(x=>x.z).map(x=>{const l=el('div','it');l.append(el('span','','✓'),el('span','',x.n),el('b','',hs(x.z)));return l}),...(no.length?[el('p','','চালু থাকায় বাদ গেছে: '+no.map(x=>x.n).join(', '))]:[]),...(sk?[el('p','',`ব্যবহার হচ্ছিল বা অনুমতি ছিল না বলে ${cnt(sk)}টি ফাইল বা ফোল্ডার রেখে দেওয়া হয়েছে।`)]:[]))}catch(e){oops()}deleting=0}
+$('dv').onclick=()=>tell('window/dev');$('fu').onclick=()=>tell('window');$('qt').onclick=()=>tell('quit');
 $('lg').onchange=async()=>{const want=$('lg').checked;try{const r=await(await post('login/'+(want?'on':'off'))).json();$('lg').checked=r.on;if(r.on!=want)$('s').textContent='System Settings → General → Login Items থেকে অনুমতি দিন।'}catch(e){$('lg').checked=!want}};
+if(W)$('lg').parentNode.style.visibility='hidden';
 show();
 </script></body></html>

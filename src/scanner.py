@@ -3,6 +3,7 @@ from collections import defaultdict, deque
 
 WORKER = r'''@@WORKER@@'''   # filled in by build.py from worker.py
 HTML = r'''@@HTML@@'''       # filled in by build.py from report.html
+WIDGET = r'''@@WIDGET@@'''   # filled in by build.py from widget.html
 
 _w = {"__name__": "worker"}; exec(WORKER, _w); green = _w["green"]
 T0 = time.perf_counter()
@@ -893,7 +894,7 @@ def clean_run(want):
         CLEAN.update(state="error", msg=str(e)[:200])
 def progress():
     p = list(CLEAN.get("items", {}).values())
-    return {"state": CLEAN["state"], "z": sum(x["z"] for x in p) + sum(list(CLEAN.get("live", {}).values())), "items": p,
+    return {"state": CLEAN["state"], "gen": META.get("gen", 0), "z": sum(x["z"] for x in p) + sum(list(CLEAN.get("live", {}).values())), "items": p,
             "files": stats["files"], "before": CLEAN.get("before", 0), "after": CLEAN.get("after", 0)}
 
 # ------------------------------------------------------------------ for developers: what a project's own tools can make again
@@ -1214,6 +1215,8 @@ def serve(html):
                 mine = verb == "POST" and hd.get("origin") == "http://" + host
                 same = hd.get("x-scan") == str(META.get("gen"))        # numbers from an older scan mean something else now
                 if verb == "GET" and not rest: code, out = "200 OK", page_now()
+                elif verb == "GET" and rest == "widget":
+                    code, out = "200 OK", WIDGET.replace("/*FONTS*/", "".join(re.findall(r"@font-face\{.*?\}", HTML))).replace("/*WIN*/0", "1").encode("utf-8")
                 elif verb == "GET" and rest == "live":          # stays connected while the page is open
                     c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\nretry: 2000\n\n")
                     with lock: PAGE["open"] += 1
