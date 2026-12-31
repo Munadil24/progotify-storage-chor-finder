@@ -721,8 +721,10 @@ def hold(p):
         _k32.CloseHandle(h); return None
     return h
 
-def sweep(p, temp, dry, st):
-    """Delete the files inside p (p itself stays). st: bytes, files, skipped."""
+LINKS = (0xA0000003, 0xA000000C, 0xA000001D)               # junction, symlink, symlink made by WSL
+def sweep(p, temp, dry, st, all_=False, shared=False):
+    """Delete the files inside p (p itself stays). st: bytes, files, skipped.
+    all_: links go too, as links. shared: files may also exist elsewhere under another name (pnpm), those free nothing."""
     h = hold(p)
     if h is None: st[2] += 1; return
     try:
@@ -733,11 +735,14 @@ def sweep(p, temp, dry, st):
         for e in es:
             try:
                 s = e.stat(follow_symlinks=False); at = s.st_file_attributes
+                if all_ and at & 0x400 and s.st_reparse_tag in LINKS:
+                    if not dry: (os.rmdir if at & 0x10 else os.remove)(e.path)       # what it points to stays
+                    continue
                 if at & 0x401400: continue                          # links and cloud files are never touched
                 fresh = temp and now - max(s.st_mtime, s.st_ctime) < DAY
                 if at & 0x10:
-                    if e.path[4:].lower() in owned: continue
-                    sweep(e.path, temp, dry, st)
+                    if not all_ and e.path[4:].lower() in owned: continue
+                    sweep(e.path, temp, dry, st, all_, shared)
                     if not dry and not fresh:
                         try: os.rmdir(e.path)
                         except OSError: pass                        # not empty: something was kept
@@ -746,6 +751,7 @@ def sweep(p, temp, dry, st):
                 z = s.st_size
                 if at & 0xA00 and z: z = _w["real_size"](e.path, z)
                 z = (z + 4095) & ~4095
+                if shared and z and os.lstat(e.path).st_nlink > 1: z = 0
                 if not dry:
                     try: os.remove(e.path)
                     except PermissionError:
@@ -827,9 +833,9 @@ def close_app(ai, force):
         if ai not in running(): return True
     return not l
 
-def free_space():
+def free_space(drive=WIN[:3]):
     f = ctypes.c_ulonglong()
-    ctypes.windll.kernel32.GetDiskFreeSpaceExW(WIN[:3], ctypes.byref(f), None, None)
+    ctypes.windll.kernel32.GetDiskFreeSpaceExW(ctypes.c_wchar_p(drive), ctypes.byref(f), None, None)
     return f.value
 
 def in_parallel(jobs, fn):
@@ -858,6 +864,17 @@ def plan():
 CLEAN = {"state": "idle"}
 _clean = threading.Lock()
 USING = [0]                   # requests that are reading the lists right now
+def tally(d, work):
+    """Runs work(st) and adds the result to d; while it runs, the page can see how far it is."""
+    s = [0, 0, 0]; top = threading.Event(); live = CLEAN["live"]
+    def tick():
+        while not top.wait(.25): live[id(s)] = s[0]
+    live[id(s)] = 0; t = threading.Thread(target=tick, daemon=True); t.start()
+    try: work(s)
+    finally:
+        top.set(); t.join()
+        with _clean: live.pop(id(s), None); d["z"] += s[0]; d["c"] += s[1]; d["s"] += s[2]
+
 def clean_run(want):
     try:
         t = targets(); run = running(); per = {}; before = free_space()
@@ -865,18 +882,9 @@ def clean_run(want):
             if ai in t: per[ai] = {"n": apps[ai].name, "z": 0, "c": 0, "s": 0, "run": ai in run}
         CLEAN.update(items=per, before=before)
         def one(x):
-            ai, (p, cat) = x; s = [0, 0, 0]
-            if not allowed(p, cat): return
-            top = threading.Event()
-            def tick():
-                while not top.wait(.25): live[id(s)] = s[0]
-            live[id(s)] = 0; threading.Thread(target=tick, daemon=True).start()
-            try: sweep("\\\\?\\" + p, cat == "temp", False, s)
-            finally:
-                top.set()
-                with _clean:
-                    live.pop(id(s), None); d = per[ai]; d["z"] += s[0]; d["c"] += s[1]; d["s"] += s[2]
-        live = CLEAN["live"] = {}
+            ai, (p, cat) = x
+            if allowed(p, cat): tally(per[ai], lambda s: sweep("\\\\?\\" + p, cat == "temp", False, s))
+        CLEAN["live"] = {}
         in_parallel([(ai, x) for ai in per if not per[ai]["run"] for x in t[ai]], one)
         CLEAN.update(state="rescan", after=free_space())
         scan_all(); res = build(); CLEAN["data"] = pack_data(res); save(page(res))
@@ -887,6 +895,183 @@ def progress():
     p = list(CLEAN.get("items", {}).values())
     return {"state": CLEAN["state"], "z": sum(x["z"] for x in p) + sum(list(CLEAN.get("live", {}).values())), "items": p,
             "files": stats["files"], "before": CLEAN.get("before", 0), "after": CLEAN.get("after", 0)}
+
+# ------------------------------------------------------------------ for developers: what a project's own tools can make again
+WEB = words(".next .nuxt .output .svelte-kit .turbo .parcel-cache .angular .vite .astro .docusaurus")
+LOOSE = words("build dist out coverage")                  # people also keep their own files under these names
+NOTOP = frozenset(("windows", "windows.old", "program files", "program files (x86)", "programdata", "msocache", "recovery", "perflogs", "config.msi", "xboxgames"))
+there = os.path.exists
+def off_limits(parent, name):
+    """Folders the search never enters: hidden ones, programs, Windows itself, OneDrive."""
+    n = name.lower(); p = j(parent, name).lower()
+    return (n[0] in ".$" or n in ("node_modules", "appdata", "application data", "windowsapps", "steamapps", "system volume information") or n.startswith("onedrive")
+            or os.path.dirname(parent) == parent and n in NOTOP or p in owned or p in [x.lower() for x in [WIN, PD, *PF]])
+
+def slurp(p):
+    try:
+        with open(p, "rb") as f: return f.read()
+    except OSError: return None
+
+def saved_in_git(top):
+    """Every file git keeps for this repository and all folders above them, in lower case, from .git/index. None: cannot tell for certain."""
+    g = j(top, ".git")
+    try:
+        if not isdir(g):                                    # a worktree or submodule: the file says where the real folder is
+            s = (slurp(g) or b"").decode("utf-8")
+            if not s.startswith("gitdir: "): return None
+            g = os.path.normpath(j(top, s[8:].strip()))
+        l = os.listdir(g)
+        if any(x.startswith("sharedindex.") for x in l): return None
+        if "index" not in l: return set()                   # nothing was ever added
+        s = slurp(j(g, "index")); num = lambda i, n: int.from_bytes(s[i:i + n], "big")
+        if not s or s[:4] != b"DIRC" or num(4, 4) not in (2, 3): return None
+        r = set(); at = 12
+        for _ in range(num(8, 4)):
+            if at + 64 > len(s): return None
+            flags = num(at + 60, 2); a = at + (64 if flags & 0x4000 else 62); e = s.index(b"\0", a)
+            if min(e - a, 0xFFF) != flags & 0xFFF: return None
+            p = s[a:e].decode("utf-8").lower().rstrip("/")
+            while p and p not in r: r.add(p); p = p.rpartition("/")[0]
+            at += (a - at + e - a + 8) & ~7
+        return r
+    except (OSError, ValueError): return None
+
+def ignored(project, top, name):
+    """Does a .gitignore of the project name this folder? Only plain lines count, such as build, /build/ or packages/a/dist."""
+    dirs = [project]; yes = False
+    while len(dirs[-1]) > len(top): dirs.append(os.path.dirname(dirs[-1]))
+    for d in reversed(dirs):
+        rel = os.path.relpath(j(project, name), d).replace(os.sep, "/")
+        for l in (slurp(j(d, ".gitignore")) or b"").decode("utf-8", "replace").lstrip("\ufeff").split("\n"):
+            l = l.rstrip(); no = l.startswith("!"); l = l[no:]
+            if l.startswith("**/"): l = l[3:]
+            l = re.sub(r"/\*{0,2}$", "", l)
+            if l in (name, rel, "/" + rel): yes = not no
+            elif no and l.startswith((name + "/", rel + "/", "/" + rel + "/")): return False    # something inside is kept on purpose
+    return yes
+
+def junk(p, seen=None):
+    """The one place that decides whether a project folder may be removed: "pkg", "venv", "build", or None. The file that can
+    make it again must lie next to it, and nothing in it may be saved in git. seen: what was already read during one search."""
+    up, n = os.path.split(p); by = lambda *l: any(there(j(up, f)) for f in l); has = lambda f: there(j(p, f)); loose = False
+    if os.path.normpath(p) != p or not os.path.isabs(p): return None
+    if n == "node_modules" and by("package.json"): k = "pkg"
+    elif n == "vendor" and by("composer.json") and has("autoload.php"): k = "pkg"
+    elif n == "Pods" and by("Podfile"): k = "pkg"
+    elif n in (".venv", "venv", "env") and has("pyvenv.cfg") and by("requirements.txt", "pyproject.toml", "setup.py", "Pipfile"): k = "venv"
+    elif n == ".tox" and by("tox.ini"): k = "build"
+    elif n in WEB and by("package.json"): k = "build"
+    elif n == "target" and (by("Cargo.toml") and (has("CACHEDIR.TAG") or has(".rustc_info.json")) or by("pom.xml")): k = "build"
+    elif n in ("build", ".gradle", ".cxx") and by("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"): k = "build"
+    elif n in ("build", ".dart_tool") and by("pubspec.yaml"): k = "build"
+    elif n == ".build" and by("Package.swift"): k = "build"
+    elif n == "obj" and has("project.assets.json"): k = "build"                              # .NET; bin is left out, programs keep their data there
+    elif n.startswith(("build", "cmake-build")) and has("CMakeCache.txt") and by("CMakeLists.txt"): k = "build"
+    elif n in LOOSE and by("package.json"): k = "build"; loose = True
+    else: return None
+    low = p.lower() + os.sep
+    try:
+        if not isdir(p) or os.lstat(p).st_file_attributes & 0x400 or has(".git"): return None
+    except OSError: return None
+    if low[:-1] in owned or any(o.startswith(low) for o in list(owned)) or SELF.lower().startswith(low) or sys.executable.lower().startswith(low): return None
+    d = up; top = None
+    while True:
+        if top is None and there(j(d, ".git")): top = d
+        a, b = os.path.split(d)
+        if not b: break
+        if off_limits(a, b): return None
+        d = a
+    if top:
+        seen = {} if seen is None else seen
+        if top not in seen: seen[top] = saved_in_git(top)
+        s = seen[top]; rel = os.path.relpath(p, top).replace(os.sep, "/").lower()
+        if s is None or rel in s: return None
+        if not rel.isascii() and any(x.rpartition("/")[2] == n.lower() for x in s): return None  # accents can be written in two ways, so only the name is compared
+    if loose and not ignored(up, top or up, n): return None
+    return k
+
+def discard(p, dry, st, seen=None):
+    """Removes the folder itself too. A link in it is removed as a link; what it points to is never touched."""
+    if not junk(p, seen): st[2] += 1; return
+    sweep("\\\\?\\" + p, False, dry, st, True, there(j(p, ".pnpm")))
+    if not dry:
+        try: os.rmdir("\\\\?\\" + p)
+        except OSError: pass
+
+_nt = ctypes.WinDLL("ntdll"); _nt.NtQueryInformationProcess.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
+_k32.ReadProcessMemory.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+def cwd_of(pid):
+    """The folder a program works in, "" if Windows does not tell. Read only."""
+    if ctypes.sizeof(ctypes.c_void_p) != 8: return ""
+    _k32.OpenProcess.restype = ctypes.c_void_p; h = _k32.OpenProcess(0x410, 0, pid)
+    if not h: return ""
+    def rd(at, n):
+        b = ctypes.create_string_buffer(n)
+        if not at or not _k32.ReadProcessMemory(h, at, b, n, None): raise OSError
+        return b.raw
+    num = lambda b: int.from_bytes(b, "little")
+    try:
+        i = (ctypes.c_size_t * 6)()
+        if _nt.NtQueryInformationProcess(h, 0, i, ctypes.sizeof(i), None): return ""
+        s = rd(num(rd(i[1] + 0x20, 8)) + 0x38, 16)
+        return rd(num(s[8:]), num(s[:2])).decode("utf-16-le").rstrip("\\") if num(s[:2]) else ""
+    except (OSError, ValueError): return ""
+    finally: _k32.CloseHandle(h)
+
+SHELLS = words("cmd.exe powershell.exe pwsh.exe windowsterminal.exe openconsole.exe conhost.exe bash.exe wsl.exe explorer.exe")
+def at_work(): return [(x, cwd_of(pid)) for pid, x in processes()]
+def busy_in(l, p):
+    """Programs that work in the project right now, such as a dev server. A terminal that merely stands there does not count."""
+    d = os.path.dirname(p).lower().rstrip(os.sep) + os.sep; r = set()
+    for x, c in l:
+        n = os.path.basename(x)
+        if x.lower().startswith(d) or (c.lower() + os.sep).startswith(d) and n.lower() not in SHELLS: r.add(n)
+    return sorted(r, key=str.lower)
+
+DEV = {"gen": 0, "l": None}
+def dev_find():
+    try:
+        l = []; seen = {}
+        def walk(p, depth):                                     # gives back when something in it was last edited
+            new = 0; dirs = []; mine = []
+            try:
+                with os.scandir(p) as it:
+                    for e in it:
+                        stats["files"] += 1
+                        try: s = e.stat(follow_symlinks=False)
+                        except OSError: continue
+                        if s.st_file_attributes & 0x441400: continue        # links and cloud files
+                        if s.st_file_attributes & 0x10: dirs.append(e.name)
+                        elif e.name.lower() not in ("desktop.ini", "thumbs.db"): new = max(new, s.st_mtime)
+            except OSError: return 0
+            for n in dirs:
+                q = j(p, n); k = junk(q, seen)
+                if k: mine.append({"p": q, "k": k, "st": [0, 0, 0]}); continue
+                if depth > 16 or off_limits(p, n) or any(there(j(q, x)) for x in ("pyvenv.cfg", "conda-meta", r"bin\flutter.bat")): continue    # installed tools, not projects
+                new = max(new, walk(q, depth + 1))
+            for x in mine: x["t"] = new
+            l.extend(mine); return new
+        for d in DRIVES: walk(d, 0)
+        def size(x): discard(x["p"], True, x["st"], seen); stats["files"] += x["st"][1]
+        in_parallel(l, size)
+        DEV["l"] = sorted((x for x in l if x["st"][0] >= 1 << 20), key=lambda x: -x["st"][0]); DEV["gen"] += 1
+        CLEAN["state"] = "done"
+    except Exception as e: CLEAN.update(state="error", msg=str(e)[:200])
+
+def dev_list():
+    l = DEV["l"]; on = at_work(); now = time.time()
+    return {"gen": DEV["gen"], "items": [{"n": x["p"], "k": x["k"], "z": x["st"][0], "c": x["st"][1], "d": max(0, int((now - x["t"]) // DAY)) if x["t"] else -1, "run": busy_in(on, x["p"])} for x in l]}
+
+def dev_clean(want):
+    try:
+        l = DEV["l"]; ds = sorted({l[i]["p"][:3] for i in want}); per = {i: {"n": l[i]["p"], "z": 0, "c": 0, "s": 0, "run": False} for i in want}
+        CLEAN.update(items=per, before=sum(map(free_space, ds)), live={})
+        for i in want:
+            p = l[i]["p"]
+            if busy_in(at_work(), p): per[i]["run"] = True
+            else: tally(per[i], lambda s: discard(p, False, s))
+        DEV["l"] = None; CLEAN.update(state="done", after=sum(map(free_space, ds)))
+    except Exception as e: CLEAN.update(state="error", msg=str(e)[:200])
 
 REG = {}
 def measure():
@@ -1054,7 +1239,7 @@ def serve(html):
                 elif verb == "GET" and rest == "data": code, out = "200 OK", (CLEAN.get("data") or "null").encode()
                 elif mine and (rest == "refresh" or re.fullmatch(r"clean/\d{1,6}(,\d{1,6}){0,2000}", rest)):
                     with _clean:
-                        busy = CLEAN["state"] in ("run", "rescan", "refresh") or what == "clean" and not same
+                        busy = CLEAN["state"] in ("run", "rescan", "refresh", "dev") or what == "clean" and not same
                         if not busy:
                             d = CLEAN.get("data"); CLEAN.clear(); CLEAN.update(state="refresh" if what == "refresh" else "run", data=d)
                             stats["files"] = 0
@@ -1063,6 +1248,25 @@ def serve(html):
                         code = "204 No Content"
                         if what == "refresh": threading.Thread(target=refresh_run, daemon=True).start()
                         else: threading.Thread(target=clean_run, args=({int(x) for x in rest[6:].split(",")},)).start()
+                elif verb == "GET" and rest == "dev":
+                    if DEV["l"] is None or CLEAN["state"] in ("run", "dev"): code = "409 Conflict"
+                    else: code, out = "200 OK", json.dumps(dev_list()).encode()
+                elif mine and rest == "dev":
+                    with _clean:
+                        busy = CLEAN["state"] in ("run", "rescan", "refresh", "dev")
+                        if not busy: d = CLEAN.get("data"); CLEAN.clear(); CLEAN.update(state="dev", data=d); stats["files"] = 0
+                    if busy: code = "409 Conflict"
+                    else: code = "204 No Content"; threading.Thread(target=dev_find, daemon=True).start()
+                elif mine and re.fullmatch(r"dev(clean/\d{1,9}/\d{1,6}(,\d{1,6}){0,2000}|open/\d{1,9}/\d{1,6})", rest):    # <number of the search>/<which ones>
+                    _, g, w = rest.split("/"); w = sorted({int(x) for x in w.split(",")}); act = what == "devclean"
+                    with _clean:
+                        l = DEV["l"]; busy = l is None or int(g) != DEV["gen"] or CLEAN["state"] in ("run", "rescan", "refresh", "dev"); known = not busy and w[-1] < len(l)
+                        if known and act: d = CLEAN.get("data"); CLEAN.clear(); CLEAN.update(state="run", data=d)
+                    if busy: code = "409 Conflict"
+                    elif known and act: code = "204 No Content"; threading.Thread(target=dev_clean, args=(w,)).start()
+                    elif known:
+                        p = l[w[0]]["p"]; code = "204 No Content" if isdir(p) else "410 Gone"
+                        if isdir(p): subprocess.Popen('"%s" /select,"%s"' % (j(WIN, "explorer.exe"), p))
                 elif mine and re.fullmatch(r"open/\d{1,7}", rest) and not same: code = "409 Conflict"
                 elif mine and re.fullmatch(r"open/\d{1,7}", rest) and int(rest[5:]) < len(OPEN):
                     p, f = OPEN[int(rest[5:])]

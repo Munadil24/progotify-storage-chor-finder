@@ -47,7 +47,8 @@ static std::vector<Proc> programs() {                                           
         struct proc_bsdinfo b; char p[PROC_PIDPATHINFO_MAXSIZE];
         if (ids[i] <= 0 || ids[i] == getpid() || proc_pidinfo(ids[i], PROC_PIDTBSDINFO, 0, &b, sizeof b) != (int)sizeof b || b.pbi_uid != getuid() || proc_pidpath(ids[i], p, sizeof p) <= 0) continue;
         NSRunningApplication *a = [NSRunningApplication runningApplicationWithProcessIdentifier:ids[i]];
-        r.push_back({ids[i], p, a && a.activationPolicy == NSApplicationActivationPolicyRegular});
+        struct proc_vnodepathinfo v; bool in = proc_pidinfo(ids[i], PROC_PIDVNODEPATHINFO, 0, &v, sizeof v) == (int)sizeof v;
+        r.push_back({ids[i], p, a && a.activationPolicy == NSApplicationActivationPolicyRegular, in ? v.pvi_cdir.vip_path : ""});
     }
     return r;
 }

@@ -103,7 +103,8 @@ def mac():
     with open(app / "Contents/Info.plist", "wb") as f:
         plistlib.dump({"CFBundleName": "Storage Chor Finder", "CFBundleDisplayName": "Progotify Storage Chor Finder", "CFBundleIdentifier": "com.progotify.storage-chor-finder", "CFBundleExecutable": "StorageChorFinder",
             "CFBundlePackageType": "APPL", "CFBundleInfoDictionaryVersion": "6.0", "CFBundleShortVersionString": version, "CFBundleVersion": version, "CFBundleIconFile": "icon", "CFBundleDevelopmentRegion": "bn",
-            "LSMinimumSystemVersion": MAC_MIN, "LSApplicationCategoryType": "public.app-category.utilities", "NSHighResolutionCapable": True, "NSHumanReadableCopyright": "Progotify, progotify.com. Free, not for sale."}, f)
+            "LSMinimumSystemVersion": MAC_MIN, "LSApplicationCategoryType": "public.app-category.utilities", "NSHighResolutionCapable": True,
+            **{f"NS{x}FolderUsageDescription": "ডেভেলপার ফাইল খুঁজতে আপনার প্রজেক্টের ফোল্ডারগুলো দেখা হবে।" for x in ("Desktop", "Documents", "Downloads")}, "NSHumanReadableCopyright": "Progotify, progotify.com. Free, not for sale."}, f)
     run("codesign", "--force", "--options", "runtime", "--sign", "-", app); run("codesign", "--verify", "--strict", app)
     os.symlink("/Applications", disk / "Applications")
     dmg = DIST / (NAME + "-Mac.dmg"); dmg.unlink(missing_ok=True)

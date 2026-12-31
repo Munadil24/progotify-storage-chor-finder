@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <fnmatch.h>
+#include <fstream>
 #include <map>
 #include <set>
 #include <sys/stat.h>
@@ -404,7 +405,7 @@ std::shared_ptr<Scan> Engine::measure() {
 }
 
 // ------------------------------------------------------------------ cleaning (only green folders, only on request)
-static void sweepIn(int fd, const string &path, bool dry, ll dev, Engine::Swept &st, const Scan *s, std::atomic<ll> *live) {
+static void sweepIn(int fd, const string &path, bool dry, ll dev, Engine::Swept &st, const Scan *s, std::atomic<ll> *live, bool all = false) {   // all: links and the like go too
     int copy = dup(fd); DIR *d = copy < 0 ? nullptr : fdopendir(copy); if (!d) { if (copy >= 0) close(copy); st.skipped++; return; }
     vector<string> names; while (dirent *e = readdir(d)) if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) names.push_back(e->d_name);
     closedir(d);
@@ -414,9 +415,9 @@ static void sweepIn(int fd, const string &path, bool dry, ll dev, Engine::Swept 
         if (S_ISDIR(x.st_mode)) {
             string p = path + "/" + n; if (s && s->has(p)) continue;
             int k = openat(fd, n.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); if (k < 0) { st.skipped++; continue; }
-            struct stat y; if (!fstat(k, &y) && y.st_ino == x.st_ino && y.st_dev == x.st_dev) sweepIn(k, p, dry, dev, st, s, live);
+            struct stat y; if (!fstat(k, &y) && y.st_ino == x.st_ino && y.st_dev == x.st_dev) sweepIn(k, p, dry, dev, st, s, live, all);
             close(k); if (!dry) unlinkat(fd, n.c_str(), AT_REMOVEDIR);                 // stays if something was kept
-        } else if (S_ISREG(x.st_mode)) {                                             // links, sockets and the like are never touched
+        } else if (all || S_ISREG(x.st_mode)) {                                      // links, sockets and the like stay in a cache
             if (!dry && unlinkat(fd, n.c_str(), 0)) { if (errno != ENOENT) st.skipped++; continue; }
             ll z = x.st_nlink > 1 ? 0 : (ll)x.st_blocks * 512; st.bytes += z; st.files++; if (live) *live += z;
         }
@@ -470,6 +471,151 @@ string Engine::progress() {
     return "{\"state\":\"" + state + "\",\"z\":" + std::to_string(live) + ",\"items\":[" + j + "],\"files\":" + std::to_string(files) + ",\"before\":" + std::to_string(before) + ",\"after\":" + std::to_string(after) + "}";
 }
 
+// ------------------------------------------------------------------ for developers: what a project's own tools can make again
+static bool there(const string &p) { return !access(p.c_str(), F_OK); }
+static bool slurp(const string &p, string &out) { std::ifstream f(p, std::ios::binary); if (!f) return false; out.assign(std::istreambuf_iterator<char>(f), {}); return !f.bad(); }
+// Is anything in this folder saved in git? Reads the list git keeps (.git/index). Whatever it cannot read for certain counts as yes.
+static bool tracked(const string &top, const string &rel) {
+    string g = top + "/.git", s; struct stat st; if (lstat(g.c_str(), &st)) return true;
+    if (!S_ISDIR(st.st_mode)) {                                       // a worktree or submodule: the file says where the real folder is
+        if (!slurp(g, s) || !starts(s, "gitdir: ")) return true;
+        s = s.substr(8); while (!s.empty() && isspace((unsigned char)s.back())) s.pop_back();
+        if (s.empty()) return true;
+        g = s[0] == '/' ? s : top + "/" + s;
+    }
+    DIR *d = opendir(g.c_str()); if (!d) return true;
+    bool shared = false; while (dirent *e = readdir(d)) shared |= starts(e->d_name, "sharedindex."); closedir(d); if (shared) return true;
+    if (lstat((g + "/index").c_str(), &st)) return errno != ENOENT;    // nothing was ever added
+    if (!slurp(g + "/index", s) || s.size() < 12 || !starts(s, "DIRC")) return true;
+    auto num = [&](size_t i, int n) { ll v = 0; while (n--) v = v << 8 | (unsigned char)s[i++]; return v; };
+    ll ver = num(4, 4), n = num(8, 4); if (ver != 2 && ver != 3) return true;
+    string want = lower(rel) + "/", name = lower(base(rel)); bool plain = std::all_of(rel.begin(), rel.end(), [](unsigned char c) { return c < 128; });
+    for (size_t at = 12; n--; ) {
+        if (at + 64 > s.size()) return true;
+        ll flags = num(at + 60, 2); size_t head = flags & 0x4000 ? 64 : 62, len = strlen(s.c_str() + at + head);
+        if ((ll)std::min<size_t>(len, 0xFFF) != (flags & 0xFFF)) return true;
+        string p = lower(s.substr(at + head, len));
+        if (starts(p, want) || p + "/" == want) return true;
+        if (!plain) for (auto &x : split(p, '/')) if (x == name) return true;    // accents can be written in two ways, so only the name is compared
+        at += (head + len + 8) & ~(size_t)7;
+    }
+    return false;
+}
+// Does a .gitignore of the project name this folder? Only plain lines count, such as build, /build/ or packages/a/dist.
+static bool ignored(const string &project, const string &top, const string &name) {
+    bool yes = false; vector<string> dirs; for (string d = project; ; d = dir(d)) { dirs.push_back(d); if (d == top || d.size() <= top.size()) break; }
+    for (size_t i = dirs.size(); i--; ) {
+        string s; if (!slurp(dirs[i] + "/.gitignore", s)) continue;
+        string rel = (project + "/" + name).substr(dirs[i].size() + 1);
+        for (string l : split(s, '\n')) {
+            while (!l.empty() && isspace((unsigned char)l.back())) l.pop_back();
+            bool no = starts(l, "!"); if (no) l = l.substr(1);
+            if (starts(l, "**/")) l = l.substr(3);
+            for (auto e : {"/**", "/*", "/"}) if (ends(l, e)) { l.resize(l.size() - strlen(e)); break; }
+            if (l == name || l == rel || l == "/" + rel) yes = !no;
+            else if (no && (starts(l, name + "/") || starts(l, rel + "/") || starts(l, "/" + rel + "/"))) return false;    // something inside is kept on purpose
+        }
+    }
+    return yes;
+}
+static const Set NOPROJECT = words("library applications pictures music");
+// The one place that decides whether a project folder may be removed: the file that can make it again must lie next to it, and nothing in it may be saved in git.
+bool Engine::junk(const string &path, string &kind) const {
+    if (!starts(path, pf.home + "/")) return false;
+    vector<string> c = split(path.substr(pf.home.size() + 1), '/');
+    for (size_t i = 0; i < c.size(); i++) {
+        if (c[i].empty() || c[i] == "." || c[i] == "..") return false;
+        if (i + 1 < c.size() && (c[i][0] == '.' || c[i] == "node_modules" || ends(lower(c[i]), ".app") || (!i && NOPROJECT.count(lower(c[i]))))) return false;
+    }
+    static const Set WEB = words(".next .nuxt .output .svelte-kit .turbo .parcel-cache .angular .vite .astro .docusaurus"), LOOSE = words("build dist out coverage");
+    const string &n = c.back(); string up = dir(path), k; bool loose = false;
+    auto by = [&](std::initializer_list<const char *> l) { return std::any_of(l.begin(), l.end(), [&](const char *f) { return there(up + "/" + f); }); };
+    auto in = [&](const char *f) { return there(path + "/" + f); };
+    if (n == "node_modules" && by({"package.json"})) k = "pkg";
+    else if (n == "vendor" && by({"composer.json"}) && in("autoload.php")) k = "pkg";
+    else if (n == "Pods" && by({"Podfile"})) k = "pkg";
+    else if ((n == ".venv" || n == "venv" || n == "env") && in("pyvenv.cfg") && by({"requirements.txt", "pyproject.toml", "setup.py", "Pipfile"})) k = "venv";
+    else if (n == ".tox" && by({"tox.ini"})) k = "build";
+    else if (WEB.count(n) && by({"package.json"})) k = "build";
+    else if (n == "target" && ((by({"Cargo.toml"}) && (in("CACHEDIR.TAG") || in(".rustc_info.json"))) || by({"pom.xml"}))) k = "build";
+    else if ((n == "build" || n == ".gradle" || n == ".cxx") && by({"build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"})) k = "build";
+    else if ((n == "build" || n == ".dart_tool") && by({"pubspec.yaml"})) k = "build";
+    else if (n == ".build" && by({"Package.swift"})) k = "build";
+    else if ((starts(n, "build") || starts(n, "cmake-build")) && in("CMakeCache.txt") && by({"CMakeLists.txt"})) k = "build";
+    else if (LOOSE.count(n) && by({"package.json"})) { k = "build"; loose = true; }     // people also keep their own files under these names
+    if (k.empty() || !isDir(path) || in(".git")) return false;
+    for (auto &o : pf.own) if (starts(lower(o), lower(path) + "/")) return false;
+    string top; for (string d = up; d.size() >= pf.home.size(); d = dir(d)) if (there(d + "/.git")) { top = d; break; }
+    if (!top.empty() && tracked(top, path.substr(top.size() + 1))) return false;
+    if (loose && !ignored(up, top.empty() ? up : top, n)) return false;
+    kind = k; return true;
+}
+// Removes the folder itself too. A link in it is removed as a link; what it points to is never touched.
+void Engine::discard(const string &path, bool dry, Swept &st, std::atomic<ll> *lv) const {
+    string kind; if (!junk(path, kind)) { st.skipped++; return; }
+    int up = -1, fd = open(pf.home.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); struct stat h, x; if (fd < 0 || fstat(fd, &h)) { if (fd >= 0) close(fd); st.skipped++; return; }
+    for (auto &c : split(path.substr(pf.home.size() + 1), '/')) {
+        if (up >= 0) close(up);
+        up = fd; fd = openat(up, c.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); if (fd < 0) { close(up); st.skipped++; return; }
+    }
+    if (!fstat(fd, &x) && x.st_dev == h.st_dev) { sweepIn(fd, path, dry, (ll)x.st_dev, st, nullptr, lv, true); if (!dry) unlinkat(up, base(path).c_str(), AT_REMOVEDIR); } else st.skipped++;
+    close(fd); close(up);
+}
+string Engine::shortPath(const string &p) const { return "~" + p.substr(pf.home.size()); }
+// programs that work in the project right now, such as a dev server. A terminal that merely stands there does not count.
+static std::set<string> users(const vector<Proc> &l, const string &path) {
+    static const Set SHELL = words("zsh bash fish sh login tmux screen"); std::set<string> r; string p = lower(dir(path)) + "/";
+    for (auto &x : l) if (starts(lower(x.path), p) || (starts(lower(x.cwd) + "/", p) && !SHELL.count(base(x.path)))) r.insert(base(x.path));
+    return r;
+}
+void Engine::findDev() {
+    auto l = std::make_shared<vector<Dev>>();
+    std::function<ll(const string &, int)> walk = [&](const string &p, int depth) {      // gives back when something in it was last edited
+        ll newest = 0; DIR *d = opendir(p.c_str()); if (!d) return newest;
+        vector<string> dirs; vector<size_t> mine; struct stat home, st; if (fstat(dirfd(d), &home)) { closedir(d); return newest; }
+        while (dirent *e = readdir(d)) {
+            string n = e->d_name; if (n == "." || n == ".." || n == ".DS_Store" || fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW)) continue;
+            files++;
+#ifdef SF_DATALESS
+            if (st.st_flags & SF_DATALESS) continue;                  // only in iCloud; looking inside would download it
+#endif
+            if (S_ISDIR(st.st_mode)) { if (st.st_dev == home.st_dev) dirs.push_back(n); } else if (S_ISREG(st.st_mode)) newest = std::max(newest, (ll)st.st_mtime);
+        }
+        closedir(d);
+        for (auto &n : dirs) {
+            string q = p + "/" + n, kind;
+            if (junk(q, kind)) { mine.push_back(l->size()); l->push_back({q, kind, 0, {}}); continue; }
+            if (n[0] == '.' || n == "node_modules" || depth > 14 || (!depth && NOPROJECT.count(lower(n)))) continue;
+            string low = lower(n); if (ends(low, ".app") || ends(low, ".photoslibrary") || ends(low, ".musiclibrary")) continue;
+            if (there(q + "/pyvenv.cfg") || there(q + "/conda-meta") || there(q + "/bin/flutter")) continue;     // installed tools, not projects
+            newest = std::max(newest, walk(q, depth + 1));
+        }
+        for (size_t i : mine) (*l)[i].newest = newest;
+        return newest;
+    };
+    try {
+        walk(pf.home, 0);
+        std::atomic<size_t> next{0}; std::atomic<bool> failed{false}; vector<std::thread> th;
+        for (int i = 0; i < 4; i++) th.emplace_back([&] { try { for (size_t k; (k = next++) < l->size(); ) { discard((*l)[k].path, true, (*l)[k].st, nullptr); files += (*l)[k].st.files; } } catch (...) { failed = true; } });
+        for (auto &t : th) t.join();
+        if (failed) throw 0;
+        l->erase(std::remove_if(l->begin(), l->end(), [](const Dev &x) { return x.st.bytes < 1 << 20; }), l->end());
+        std::sort(l->begin(), l->end(), [](const Dev &p, const Dev &q) { return p.st.bytes > q.st.bytes; });
+        std::lock_guard<std::mutex> g(mu); dev = l; devGen++; state = "done";
+    } catch (...) { std::lock_guard<std::mutex> g(mu); state = "error"; }
+}
+void Engine::cleanDev(vector<int> want, std::shared_ptr<vector<Dev>> l) {
+    try {
+        { std::lock_guard<std::mutex> g(mu); before = freeSpace(); after = 0; for (int i : want) items.push_back({i, shortPath((*l)[i].path), {}, false}); }
+        for (size_t i = 0; i < items.size(); i++) {
+            const string &p = (*l)[items[i].app].path; Swept st; bool run = !users(pf.programs(), p).empty();
+            if (!run) discard(p, false, st, &live);
+            std::lock_guard<std::mutex> g(mu); items[i].st = st; items[i].run = run;
+        }
+        std::lock_guard<std::mutex> g(mu); after = freeSpace(); dev.reset(); state = "done";
+    } catch (...) { std::lock_guard<std::mutex> g(mu); state = "error"; }
+}
+
 static bool number(const string &s, ll &n) { if (s.empty() || s.size() > 9 || !std::all_of(s.begin(), s.end(), [](unsigned char c) { return isdigit(c); })) return false; n = atoll(s.c_str()); return true; }
 Answer Engine::handle(const string &verb, const string &path, const string &g) {
     std::shared_ptr<Scan> s; string st; { std::lock_guard<std::mutex> l(mu); s = cur; st = state; }
@@ -491,10 +637,35 @@ Answer Engine::handle(const string &verb, const string &path, const string &g) {
         string j; for (auto &x : l) j += (j.empty() ? "" : ",") + x.second;
         return {200, "{\"items\":[" + j + "],\"free\":" + std::to_string(freeSpace()) + "}"};
     }
+    if (get && path == "dev") {
+        std::shared_ptr<vector<Dev>> l; int dg; { std::lock_guard<std::mutex> k(mu); l = dev; dg = devGen; } if (!l) return {409, ""};
+        string j; auto on = pf.programs(); ll now = time(nullptr);
+        for (auto &x : *l) {
+            string u; for (auto &y : users(on, x.path)) u += (u.empty() ? "" : ",") + quote(y);
+            j += (j.empty() ? "" : ",") + ("{\"n\":" + quote(shortPath(x.path))) + ",\"k\":\"" + x.kind + "\",\"z\":" + std::to_string(x.st.bytes) + ",\"c\":" + std::to_string(x.st.files) + ",\"d\":" + std::to_string(x.newest ? std::max(0ll, (now - x.newest) / 86400) : -1) + ",\"run\":[" + u + "]}";
+        }
+        return {200, "{\"gen\":" + std::to_string(dg) + ",\"items\":[" + j + "]}"};
+    }
     if (!post) return {};
+    if (path == "dev") {
+        { std::lock_guard<std::mutex> l(mu); if (state == "run" || state == "rescan" || state == "refresh" || state == "scan" || state == "dev") return {409, ""};
+          state = "dev"; items.clear(); live = 0; files = 0; }
+        std::thread(&Engine::findDev, this).detach(); return {204, ""};
+    }
+    if (what == "devclean" || what == "devopen") {                    // <number of the search>/<which ones>
+        auto a = split(arg, '/'); ll dg; if (a.size() != 2 || !number(a[0], dg)) return {};
+        vector<int> want; for (auto &x : split(a[1], ',')) { if (!number(x, n)) return {}; want.push_back((int)n); }
+        std::shared_ptr<vector<Dev>> l;
+        { std::lock_guard<std::mutex> k(mu); if (!dev || dg != devGen || state == "run" || state == "rescan" || state == "refresh" || state == "scan" || state == "dev") return {409, ""};
+          l = dev; for (int i : want) if (i >= (int)l->size()) return {};
+          if (what == "devclean") { state = "run"; items.clear(); live = 0; files = 0; } }
+        if (what == "devclean") { std::thread(&Engine::cleanDev, this, want, l).detach(); return {204, ""}; }
+        const string &p = (*l)[want[0]].path; if (!isDir(p)) return {410, ""};
+        pf.show(p, true); return {204, ""};                           // selected inside its project
+    }
     if (path == "refresh" || what == "clean") {
         vector<int> want; if (what == "clean") for (auto &x : split(arg, ',')) { if (!number(x, n)) return {}; want.push_back((int)n); }
-        { std::lock_guard<std::mutex> l(mu); if (state == "run" || state == "rescan" || state == "refresh" || state == "scan" || (what == "clean" && (g != std::to_string(cur->gen)))) return {409, ""};
+        { std::lock_guard<std::mutex> l(mu); if (state == "run" || state == "rescan" || state == "refresh" || state == "scan" || state == "dev" || (what == "clean" && (g != std::to_string(cur->gen)))) return {409, ""};
           state = what == "clean" ? "run" : "refresh"; items.clear(); live = 0; files = 0; }
         if (what == "clean") std::thread(&Engine::clean, this, want, s).detach();
         else std::thread([this] { std::shared_ptr<Scan> k; try { k = measure(); } catch (...) {} std::lock_guard<std::mutex> l(mu); if (k) cur = k; state = k ? "done" : "error"; }).detach();

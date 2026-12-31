@@ -98,6 +98,29 @@ assert json.loads(call("close/" + u, post=True)[1])["closed"] is False and q.pol
 assert json.loads(call("kill/" + u, post=True)[1])["closed"] is True and q.wait(5) is not None
 assert u not in json.loads(call("running")[1])
 print("open app: noticed, left alone, then closed on request")
+
+# for developers: folders of a project that can be made again
+dev = os.path.join(os.path.expanduser("~"), "ProgotifyDevTest"); shutil.rmtree(dev, ignore_errors=True)
+for f, n in ((r"\web\package.json", 0), (r"\web\src\index.js", 0), (r"\web\node_modules\lib\big", 9), (r"\web\build\mine", 3), (r"\api\package.json", 0), (r"\api\node_modules\big", 4)):
+    os.makedirs(os.path.dirname(dev + f), exist_ok=True)
+    with open(dev + f, "wb") as o: o.write(os.urandom(n << 20) or b"{}")
+q = subprocess.Popen([os.path.join(os.environ["SystemRoot"], "System32", "ping.exe"), "-n", "900", "127.0.0.1"], cwd=dev + r"\api", stdout=subprocess.DEVNULL, creationflags=0x08000000)
+def finish():
+    for _ in range(3000):
+        r = json.loads(call("progress")[1])
+        if r["state"] in ("done", "error"): break
+        time.sleep(.2)
+    assert r["state"] == "done", r; return r
+assert call("dev")[0] == 409 and call("dev", post=True, headers={"Origin": "http://evil.example"})[0] == 404
+t0 = time.time(); assert call("dev", post=True)[0] == 204 and call("dev", post=True)[0] == 409 and call("refresh", post=True)[0] == 409; r = finish()
+l = json.loads(call("dev")[1]); at = {x["n"].lower(): i for i, x in enumerate(l["items"])}; print("developer search: %d files in %.1f s, %d folders" % (r["files"], time.time() - t0, len(at)))
+a, b = at[(dev + r"\web\node_modules").lower()], at[(dev + r"\api\node_modules").lower()]
+assert l["items"][a]["z"] == 9 << 20 and not l["items"][a]["run"] and [x.lower() for x in l["items"][b]["run"]] == ["ping.exe"] and (dev + r"\web\build").lower() not in at
+todo = "devclean/%d/%d,%d" % (l["gen"], a, b)
+assert call(todo, post=True, headers={"Origin": "http://evil.example"})[0] == 404 and call("devclean/999/0", post=True)[0] == 409 and call("devclean/%d/999999" % l["gen"], post=True)[0] == 404
+assert call(todo, post=True)[0] == 204; r = finish(); assert r["z"] == 9 << 20 and sorted(x["run"] for x in r["items"]) == [False, True], r
+assert not os.path.exists(dev + r"\web\node_modules") and os.path.exists(dev + r"\web\src\index.js") and os.path.exists(dev + r"\web\build\mine") and os.path.exists(dev + r"\api\node_modules\big")
+assert call(todo, post=True)[0] == 409; q.kill(); q.wait(); shutil.rmtree(dev); print("developer clean-up: removed only what was chosen, busy project left alone")
 shutil.rmtree(base)
 p.kill(); time.sleep(100)                                     # the helper of this run stops by itself when no page is open
 args = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_window.py"), exe]
