@@ -83,6 +83,42 @@ int main() {
     CHECK(in(e.handle("POST", "close/" + id("Zorbit Player"), g).body, "false") && stopped.empty()); CHECK(in(e.handle("POST", "kill/" + id("Zorbit Player"), g).body, "true") && stopped.size() == 1);
     apps.erase(apps.begin() + 2); put("Library/Application Support/Code/User/more", 5); CHECK(e.handle("POST", "refresh", "").status == 204); CHECK(in(wait(), "done")); j = e.handle("GET", "data", "").body;
     CHECK(app(j, "Zorbit Player").empty() && size(app(j, "Visual Studio Code").substr(app(j, "Visual Studio Code").find("\"r\":")), "s", 50));
+    // for developers: only what a project can make again, never what somebody wrote
+    auto junk = [&](const string &x) { string k; return e.junk(H + "/" + x, k) ? k : string("-"); };
+    auto text = [&](const string &p, const string &s) { put(p); std::ofstream(H + "/" + p) << s; };
+    auto git = [&](const string &d, const string &c) { return system(("cd '" + H + "/" + d + "' && git -c user.name=t -c user.email=t@t " + c + " >/dev/null 2>&1").c_str()) == 0; };
+    put("dev/web/package.json"); put("dev/web/src/index.js"); put("dev/web/node_modules/lib/a.js", 4); put("dev/web/node_modules/lib/node_modules/b/package.json"); put("dev/web/.next/x", 2); put("dev/web/build/mine", 2); put("dev/web/dist/out", 2);
+    symlink((H + "/Precious").c_str(), (H + "/dev/web/node_modules/link").c_str());
+    CHECK(junk("dev/web/node_modules") == "pkg" && junk("dev/web/.next") == "build" && junk("dev/web/src") == "-" && junk("dev/web") == "-"); CHECK(junk("dev/web/node_modules/lib/node_modules") == "-");
+    CHECK(junk("dev/web/build") == "-" && junk("dev/web/dist") == "-");                       // nothing says these are made by a tool
+    text("dev/web/.gitignore", "node_modules\n/dist/\n# build\n.next\n"); CHECK(junk("dev/web/dist") == "build" && junk("dev/web/build") == "-");
+    text("dev/web/.gitignore", "dist\n!dist/keep\n"); CHECK(junk("dev/web/dist") == "-"); text("dev/web/.gitignore", "node_modules\ndist\nbuild\n");
+    put("dev/loose/node_modules/x", 2); put("dev/loose/target/x", 2); put("dev/loose/venv/pyvenv.cfg"); CHECK(junk("dev/loose/node_modules") == "-" && junk("dev/loose/target") == "-" && junk("dev/loose/venv") == "-");
+    put("dev/rs/Cargo.toml"); put("dev/rs/target/a"); CHECK(junk("dev/rs/target") == "-"); put("dev/rs/target/CACHEDIR.TAG"); CHECK(junk("dev/rs/target") == "build");
+    put("dev/py/requirements.txt"); put("dev/py/.venv/pyvenv.cfg"); put("dev/py/env/secrets"); CHECK(junk("dev/py/.venv") == "venv" && junk("dev/py/env") == "-");
+    put("dev/droid/build.gradle.kts"); put("dev/droid/build/x"); put("dev/flut/pubspec.yaml"); put("dev/flut/.dart_tool/x"); CHECK(junk("dev/droid/build") == "build" && junk("dev/flut/.dart_tool") == "build");
+    put(".vscode/extensions/tool/package.json"); put(".vscode/extensions/tool/node_modules/x", 2); put("Library/Thing/package.json"); put("Library/Thing/node_modules/x", 2); put("My.app/Contents/package.json"); put("My.app/Contents/node_modules/x", 2);
+    CHECK(junk(".vscode/extensions/tool/node_modules") == "-" && junk("Library/Thing/node_modules") == "-" && junk("My.app/Contents/node_modules") == "-" && junk("dev/../dev/web/node_modules") == "-");
+    symlink((H + "/dev/web/node_modules").c_str(), (H + "/dev/rs/node_modules").c_str()); put("dev/rs/package.json"); CHECK(junk("dev/rs/node_modules") == "-");
+    // saved in git, or a repository of its own: left alone
+    put("dev/saved/package.json"); put("dev/saved/node_modules/x", 2); put("dev/saved/sub/package.json"); put("dev/saved/sub/node_modules/y", 2); text("dev/saved/.gitignore", "dist\n"); put("dev/saved/dist/z", 2);
+    CHECK(git("dev/saved", "init") && git("dev/saved", "add package.json node_modules")); CHECK(junk("dev/saved/node_modules") == "-" && junk("dev/saved/sub/node_modules") == "pkg" && junk("dev/saved/dist") == "build");
+    CHECK(git("dev/saved", "add -f dist") && junk("dev/saved/dist") == "-"); CHECK(git("dev/saved", "rm -r --cached dist") && junk("dev/saved/dist") == "build");
+    CHECK(git("dev/saved", "update-index --index-version 4") && junk("dev/saved/sub/node_modules") == "-"); CHECK(git("dev/saved", "update-index --index-version 2") && junk("dev/saved/sub/node_modules") == "pkg");
+    CHECK(git("dev/saved", "commit -m x") && git("dev/saved", "worktree add ../tree")); put("dev/tree/sub/package.json"); put("dev/tree/sub/node_modules/y"); CHECK(junk("dev/tree/node_modules") == "-" && junk("dev/tree/sub/node_modules") == "pkg");
+    put("dev/web/dist/.git"); CHECK(junk("dev/web/dist") == "-"); unlink((H + "/dev/web/dist/.git").c_str());
+
+    CHECK(e.handle("GET", "dev", g).status == 409 && e.handle("POST", "devclean/0/0", g).status == 409); open = {{7, "/usr/bin/node", false, H + "/dev/saved/sub"}, {8, "/bin/zsh", false, H + "/dev/web"}};
+    CHECK(e.handle("POST", "dev", g).status == 204); CHECK(in(wait(), "done")); j = e.handle("GET", "dev", g).body;
+    CHECK(in(j, "~/dev/web/node_modules\"") && in(j, "~/dev/web/dist") && !in(j, ".vscode") && !in(j, "Library") && !in(j, "loose") && !in(j, "~/dev/saved/node_modules"));
+    auto nth = [&](const string &n) { size_t to = j.find("\"~/" + n + "\""); int k = -1; for (size_t i = 0; (i = j.find("{\"n\":", i)) < to; i++) k++; return std::to_string(k); };
+    string dg = j.substr(7, j.find(',') - 7), web = nth("dev/web/node_modules"), sub = nth("dev/saved/sub/node_modules"), dist = nth("dev/web/dist");
+    CHECK(in(j.substr(j.find("~/dev/saved/sub/node_modules")), "\"run\":[\"node\"]") && e.handle("POST", "devopen/" + dg + "/" + web, g).status == 204 && shown == H + "/dev/web/node_modules");
+    CHECK(e.handle("POST", "devclean/999/0", g).status == 409); CHECK(e.handle("POST", "devclean/" + dg + "/9999", g).status == 404); CHECK(e.handle("POST", "devclean/" + dg + "/", g).status == 404); CHECK(e.handle("POST", "devclean/" + dg, g).status == 404);
+    text("dev/web/.gitignore", "node_modules\n");                                              // changed after the search: checked again before deleting
+    CHECK(e.handle("POST", "devclean/" + dg + "/" + web + "," + sub + "," + dist, g).status == 204); x = wait(); CHECK(in(x, "done") && size(x, "z", 4) && in(x, "\"run\":true"));
+    CHECK(!has("dev/web/node_modules") && has("dev/web/src/index.js") && has("dev/web/package.json") && has("dev/web/build/mine") && has("dev/web/dist/out") && has("dev/saved/sub/node_modules/y") && has("Precious/wedding.jpg"));
+    CHECK(e.handle("POST", "devclean/" + dg + "/" + web, g).status == 409);                    // a list is good for one time
     if (system(("rm -rf '" + H + "'").c_str())) return 1;
     printf("%d checks, %d failed\n", done, bad); return bad ? 1 : 0;
 }
