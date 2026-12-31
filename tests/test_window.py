@@ -16,7 +16,7 @@ def webview2():
         except OSError: pass
 v = webview2(); print("WebView2:", v)
 if not v: print("skipped: no WebView2 here"); sys.exit()
-before = webviews()
+before = webviews(); errors = os.environ["PROGOTIFY_ERRORS"] = os.path.join(tempfile.gettempdir(), "window-test-errors.txt")
 p = subprocess.Popen([exe, "--no-admin"], creationflags=subprocess.CREATE_NEW_CONSOLE); t0 = time.time(); h = None
 while not h and time.time() - t0 < 900 and p.poll() is None: time.sleep(.5); h = u.FindWindowW("ProgotifyStorageChorFinder", None)
 assert h, "the window did not open"
@@ -41,7 +41,9 @@ def picture(h, name, least):                                   # what the window
 def until(f, what, s=30):
     t1 = time.time()
     while not f():
-        assert time.time() - t1 < s and p.poll() is None, what
+        if time.time() - t1 >= s or p.poll() is not None:
+            if os.path.exists(errors): print(open(errors, encoding="utf-8").read())
+            raise AssertionError("%s (after %.1f s, exit code %s)" % (what, time.time() - t1, p.poll()))
         time.sleep(.2)
 def ended(q):                                                   # tells what is still there instead of just failing
     try: return q.wait(40)
@@ -67,6 +69,10 @@ p = tray(); until(wait, "it does not wait in the tray"); time.sleep(5); assert p
 q = tray(); assert q.wait(20) == 0 and p.poll() is None                         # one is enough
 u.PostMessageW(wait(), TRAY, 1, CLICK); until(lambda: seen(small()), "the click did not open the widget", 900); assert not seen(main()) and not wait(); picture(small(), "waiting", 300)
 u.PostMessageW(main(), QUIT, 0, 0); assert ended(p) == 0 and not left()
+for i in range(4):                                              # this once failed only now and then
+    p = tray(); until(wait, "it does not wait in the tray"); u.PostMessageW(wait(), TRAY, 1, CLICK); t1 = time.time()
+    until(lambda: seen(small()), "click %d did not open the widget" % (i + 2), 900); print("widget again after %.1f s" % (time.time() - t1), flush=True)
+    u.PostMessageW(main(), QUIT, 0, 0); assert ended(p) == 0 and not left()
 p = tray(); until(wait, "it does not wait in the tray"); q, p0 = p, p; p = subprocess.Popen([exe, "--no-admin"], creationflags=subprocess.CREATE_NEW_CONSOLE); assert p0.wait(20) == 0
 until(lambda: seen(main()), "started by hand, the window did not open", 900); u.PostMessageW(main(), QUIT, 0, 0); ended(p); assert not left(); print("waiting in the tray works")
 print("OK")

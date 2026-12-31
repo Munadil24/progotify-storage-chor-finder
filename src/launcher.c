@@ -137,8 +137,10 @@ int wmain(int argc, wchar_t **argv) {
         }
     }
     if (tray_mode) {
+        /* let go of the console first: closed later, its old handle numbers may already belong to something else */
+        freopen("NUL", "w", stdout); freopen("NUL", "w", stderr); freopen("NUL", "r", stdin);
         FreeConsole(); if (!wait_in_tray()) return 0;
-        AllocConsole(); freopen("CONOUT$", "w", stdout); freopen("CONIN$", "r", stdin);      /* the scan is shown as usual */
+        AllocConsole(); freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); freopen("CONIN$", "r", stdin);      /* the scan is shown as usual */
     }
     SetConsoleTitleW(L"Progotify Storage Chor Finder");
     if (!elevated && !noadmin && !IsUserAnAdmin()) {

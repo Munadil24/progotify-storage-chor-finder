@@ -1214,7 +1214,7 @@ def release_console():
     h = os.environ.get("PROGOTIFY_EVENT")
     if not h: return
     k = ctypes.WinDLL("kernel32"); k.SetEvent.argtypes = [ctypes.c_void_p]
-    sys.stdout.flush()
+    if sys.stdout: sys.stdout.flush()                   # None when there is no usable console
     sys.stdout = sys.stderr = open(os.devnull, "w")
     k.SetEvent(int(h)); k.FreeConsole()
 
@@ -1330,4 +1330,6 @@ except KeyboardInterrupt:
 except Exception:
     import traceback
     print(); traceback.print_exc()
+    if os.environ.get("PROGOTIFY_ERRORS"):                      # only the tests set this
+        with open(os.environ["PROGOTIFY_ERRORS"], "a", encoding="utf-8") as f: traceback.print_exc(file=f)
     input("\n  Something went wrong. Please send a screenshot of this window. Press Enter to close ")

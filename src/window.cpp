@@ -20,7 +20,8 @@ static NOTIFYICONDATAW tray = {sizeof tray};
 static UINT restarted;                          // Explorer started again and has forgotten our icon
 static ULONGLONG hidden;                        // when the widget was last hidden
 static int dpi = 96;
-static bool leaving;                            // closed while WebView2 was still starting
+static bool leaving, popstarts;                 // closed while WebView2 was still starting; the widget's page is starting
+static ULONGLONG asked;                         // when it was closed
 static const wchar_t *address;
 static HANDLE helper;
 static int state;                       // 0 starting, 1 page shown, -1 failed
@@ -66,6 +67,8 @@ static struct : Handler<ICoreWebView2WebMessageReceivedEventHandler, ID_MSG> {  
 static struct : Handler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler, ID_CTL> {
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Controller *c) override {
         ICoreWebView2 *v = NULL; ICoreWebView2Settings *s = NULL; EventRegistrationToken t; wchar_t u[400];
+        popstarts = false;
+        if (!pop) { if (c) c->Close(); return S_OK; }
         if (FAILED(hr) || !c || FAILED(c->get_CoreWebView2(&v)) || !v) { DestroyWindow(pop); pop = NULL; return S_OK; }
         popctl = c; c->AddRef(); fit(pop, c);
         if (SUCCEEDED(v->get_Settings(&s)) && s) { s->put_AreDevToolsEnabled(FALSE); s->put_AreDefaultContextMenusEnabled(FALSE); s->put_IsStatusBarEnabled(FALSE); s->Release(); }
@@ -107,6 +110,7 @@ static LRESULT CALLBACK popproc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 static void widget() {
+    if (leaving) return;
     if (pop && IsWindowVisible(pop)) { hide(); return; }
     if (GetTickCount64() - hidden < 400) return;                                // this very click on the icon has just hidden it
     RECT a; POINT p; SystemParametersInfoW(SPI_GETWORKAREA, 0, &a, 0); GetCursorPos(&p);
@@ -118,6 +122,7 @@ static void widget() {
         if (!pop) return;
         look(pop, 33, 2);                       // round corners
         if (FAILED(web->CreateCoreWebView2Controller(pop, &onpop))) { DestroyWindow(pop); pop = NULL; return; }
+        popstarts = true;
     } else { SetWindowPos(pop, HWND_TOPMOST, x, y, W, H, SWP_NOACTIVATE); if (popctl) popctl->put_IsVisible(TRUE); run(popctl, L"show()"); }
     ShowWindow(pop, SW_SHOW); SetForegroundWindow(pop);
 }
@@ -129,7 +134,11 @@ static void menu() {
 }
 
 // WebView2 must not lose its window while it is still starting: the tool would hang. Until then the window only hides.
-static void leave(HWND h) { if (state) DestroyWindow(h); else { leaving = true; ShowWindow(h, SW_HIDE); } }
+static void leave(HWND h) {
+    if (state && !popstarts) { DestroyWindow(h); return; }
+    if (!leaving) { leaving = true; asked = GetTickCount64(); }
+    hide(); ShowWindow(h, SW_HIDE);
+}
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (restarted && m == restarted) { if (tray.hWnd) { tray.uFlags &= ~NIF_INFO; Shell_NotifyIconW(NIM_ADD, &tray); } return 0; }
     switch (m) {
@@ -187,8 +196,8 @@ static int show(HMODULE lib, const wchar_t *url, const wchar_t *data, HANDLE pro
     ULONGLONG t0 = GetTickCount64(); bool told = false;
     while (state >= 0) {
         if (state == 0 && GetTickCount64() - t0 > 30000) { state = -1; break; }
-        if (state == 1 && leaving) { ready(); DestroyWindow(win); leaving = false; told = true; }
-        if (state == 1 && !told) { told = true; ready(); addTray(win, c.hIconSm); if (small_only) { if (tray.hWnd) { ctl->put_IsVisible(FALSE); widget(); } else report(); } }
+        if (state == 1 && leaving && (!popstarts || GetTickCount64() - asked > 15000)) { if (!told) ready(); told = true; leaving = false; DestroyWindow(win); }
+        if (state == 1 && !told && !leaving) { told = true; ready(); addTray(win, c.hIconSm); if (small_only) { if (tray.hWnd) { ctl->put_IsVisible(FALSE); widget(); } else report(); } }
         BOOL g = GetMessageW(&m, NULL, 0, 0);
         if (g <= 0) return 1;
         TranslateMessage(&m); DispatchMessageW(&m);
