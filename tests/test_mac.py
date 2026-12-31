@@ -70,6 +70,8 @@ shutil.rmtree(APP); put(DATA[4] + "/y", 5); t0 = time.time(); assert ask("POST",
 z = app(d, "Zorbit Demo Player"); assert (not z or z["t"] == "left") and near(app(d, "Progotify Gone App")["s"], 11 * M); print("refreshed in %.1f s: removed app gone, new size right" % (time.time() - t0))
 p.stdin.close(); assert p.wait(20) == 0; tidy()
 
+subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_mac_page.py"), tool], check=True)
+
 # the window
 subprocess.run(["defaults", "write", "com.apple.dock", "autohide", "-bool", "true"]); w = subprocess.Popen([exe]); pic = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else "/tmp/window.png"
 def look():
