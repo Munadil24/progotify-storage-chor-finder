@@ -14,9 +14,11 @@
 [All versions](https://github.com/Munadil24/progotify-storage-chor-finder/releases) · [বাংলা](README.md)
 </div>
 
-![Report overview](docs/images/overview.webp)
+![The report on Windows, with the widget opened from the icon next to the clock](docs/images/windows.webp)
 
-<sub>"Chor" (চোর) is Bangla for thief. The report itself is in Bangla. Screenshots show the Windows version with demo data; the Mac version looks the same.</sub>
+![The report on a Mac, with the widget opened from the menu bar](docs/images/mac.webp)
+
+<sub>"Chor" (চোর) is Bangla for thief. The report itself is in Bangla. On top the Windows version, below it the Mac version, both with demo data.</sub>
 
 ## What it does
 
