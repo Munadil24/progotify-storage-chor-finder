@@ -20,6 +20,10 @@
 
 <sub>"Chor" (চোর) is Bangla for thief. The report itself is in Bangla. On top the Windows version, below it the Mac version, both with demo data.</sub>
 
+## How it was made
+
+This is a **vibe coded** project, built with [Claude](https://claude.ai). We made it to solve our own problem of disks that kept filling up. That is why the code is open to everyone and the tool is free, not for sale. Use it if it helps you, and tell us in [Issues](https://github.com/Munadil24/progotify-storage-chor-finder/issues) if something is wrong.
+
 ## What it does
 
 - **Real size of every program:** install folder, AppData, ProgramData, caches, temp files, registry and leftover setup files, next to the size Windows shows. On a Mac: the app itself, its Library folders, containers, caches and logs.
