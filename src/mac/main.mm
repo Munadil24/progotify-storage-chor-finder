@@ -122,8 +122,8 @@ static Answer answer(const std::string &verb, const std::string &path, const std
     if (NSProcessInfo.processInfo.systemUptime - self.closed < .4) return;                        // this very click on the icon has just closed it
     [self scan];
     if (!self.widget) {
-        NSViewController *v = [NSViewController new]; self.small = [self page:@"chor://app/widget" frame:NSMakeRect(0, 0, 340, 460)]; v.view = self.small;
-        self.widget = [NSPopover new]; self.widget.contentViewController = v; self.widget.contentSize = NSMakeSize(340, 460); self.widget.behavior = NSPopoverBehaviorTransient; self.widget.animates = NO; self.widget.delegate = self; self.widget.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        CGFloat tall = MIN(650, NSScreen.mainScreen.visibleFrame.size.height - 40); NSViewController *v = [NSViewController new]; self.small = [self page:@"chor://app/widget" frame:NSMakeRect(0, 0, 340, tall)]; v.view = self.small;
+        self.widget = [NSPopover new]; self.widget.contentViewController = v; self.widget.contentSize = NSMakeSize(340, tall); self.widget.behavior = NSPopoverBehaviorTransient; self.widget.animates = NO; self.widget.delegate = self; self.widget.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     } else [self.small evaluateJavaScript:@"show()" completionHandler:nil];
     [NSApp activateIgnoringOtherApps:YES]; [self.widget showRelativeToRect:self.item.button.bounds ofView:self.item.button preferredEdge:NSRectEdgeMinY]; [self.small.window makeKeyWindow];
 }

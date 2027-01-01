@@ -50,10 +50,17 @@ def entry():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN) as k: return winreg.QueryValueEx(k, "ProgotifyStorageChorFinder")[0]
     except FileNotFoundError: return None
-assert json.loads(call("login")[1]) == {"on": False} and entry() is None, call("login")
+NOTE = r"Software\Progotify\StorageChorFinder"; kept = os.path.join(os.environ["LOCALAPPDATA"], "ProgotifyStorageChorFinder"); copy = os.path.join(kept, "Progotify-Storage-Chor-Finder.exe")
+def forget():
+    try: winreg.DeleteKey(winreg.HKEY_CURRENT_USER, NOTE)
+    except FileNotFoundError: pass
+forget(); assert json.loads(call("login")[1]) == {"on": False, "ask": True} and entry() is None, call("login")
+assert json.loads(call("login/later", post=True)[1]) == {"on": False, "ask": False} == json.loads(call("login")[1]) and entry() is None and not os.path.exists(kept); forget()
 assert call("login/on", post=True, headers={"Origin": "http://evil.example"})[0] == 404 and entry() is None
-assert json.loads(call("login/on", post=True)[1])["on"] and entry() == '"%s" --tray' % exe and json.loads(call("login")[1])["on"]
-assert not json.loads(call("login/off", post=True)[1])["on"] and entry() is None; print("start with Windows: on and off again")
+assert json.loads(call("login/on", post=True)[1])["on"] and entry() == '"%s" --tray' % copy and open(copy, "rb").read() == open(exe, "rb").read() and json.loads(call("login")[1])["on"]
+assert not json.loads(call("login/off", post=True)[1])["on"] and entry() is None and not os.path.exists(kept); print("start with Windows: on with a copy of its own, and off again")
+d = json.loads(call("disk")[1]); free = shutil.disk_usage(os.environ["SystemDrive"] + "\\"); print("summary:", d)
+assert d["n"] == os.environ["SystemDrive"] and d["size"] == free.total and abs(d["free"] - free.free) < 1 << 30 and [x["s"] for x in d["top"]] == sorted((a["s"] for a in data["apps"] if a["t"] == "app"), reverse=True)[:3]
 
 app = next(a for a in data["apps"] if a["n"].endswith("ProgotifyDemoApp"))
 item = next(i for i in json.loads(call("plan")[1])["items"] if i["u"] == app["u"])

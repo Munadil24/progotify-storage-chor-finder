@@ -3,6 +3,7 @@ from collections import defaultdict, deque
 
 WORKER = r'''@@WORKER@@'''   # filled in by build.py from worker.py
 HTML = r'''@@HTML@@'''       # filled in by build.py from report.html
+LOADING = r'''@@LOADING@@'''  # shown while the first scan runs, when started from the tray
 WIDGET = r'''@@WIDGET@@'''   # filled in by build.py from widget.html
 
 _w = {"__name__": "worker"}; exec(WORKER, _w); green = _w["green"]
@@ -595,7 +596,7 @@ def app_signal(a):
     if a.kind == "sys": return sg(2, "Windows বা অন্য সফটওয়্যার চালাতে এটা লাগে।")
     return sg(1, "দরকার না হলে Windows Settings > Apps থেকে আনইনস্টল করুন। ফোল্ডার ধরে মুছবেন না।")
 
-META = {}
+META = {}; TOP = []                # TOP: the three biggest programs, for the widget
 OPEN = []                     # every folder the report may open, by number
 _open = []                    # the same, while a new result is being built
 def mark(a, x, path, root, cat, parent):
@@ -676,6 +677,7 @@ def human(b):
     return "%.2f TB" % b
 
 def pack_data(res):
+    TOP[:] = [{"n": a["n"], "s": a["s"]} for a in sorted((a for a in res if a["t"] == "app"), key=lambda a: -a["s"])[:3]]
     return json.dumps(dict(META, apps=res, files=stats["files"], denied=stats["denied"], sig=SIGS, when=time.strftime("%d-%m-%Y %H:%M")),
                       separators=(",", ":")).replace("<", "\\u003c")
 def page(res): return HTML.replace("/*DATA*/null", pack_data(res))
@@ -839,6 +841,10 @@ def free_space(drive=WIN[:3]):
     ctypes.windll.kernel32.GetDiskFreeSpaceExW(ctypes.c_wchar_p(drive), ctypes.byref(f), None, None)
     return f.value
 
+def disk():
+    n = ctypes.c_ulonglong(); ctypes.windll.kernel32.GetDiskFreeSpaceExW(ctypes.c_wchar_p(WIN[:3]), None, ctypes.byref(n), None)
+    return {"n": WIN[:2].upper(), "free": free_space(), "size": n.value, "top": TOP}
+
 def in_parallel(jobs, fn):
     q = deque(jobs); lk = threading.Lock()
     def run():
@@ -863,6 +869,7 @@ def plan():
     return {"items": sorted(r, key=lambda x: -x["z"]), "free": free_space()}
 
 CLEAN = {"state": "idle"}
+BUSY = ("scan", "run", "rescan", "refresh", "dev")
 _clean = threading.Lock()
 USING = [0]                   # requests that are reading the lists right now
 def tally(d, work):
@@ -1030,8 +1037,32 @@ def busy_in(l, p):
     return sorted(r, key=str.lower)
 
 # ------------------------------------------------------------------ start with Windows (off until the person ticks it in the widget)
-RUN = r"Software\Microsoft\Windows\CurrentVersion"; RUN_NAME = "ProgotifyStorageChorFinder"
-def login_state(want=None):
+RUN = r"Software\Microsoft\Windows\CurrentVersion"; RUN_NAME = "ProgotifyStorageChorFinder"; NOTE = r"Software\Progotify\StorageChorFinder"
+KEPT = j(env.get("LOCALAPPDATA", WIN), "ProgotifyStorageChorFinder"); KEPT_EXE = j(KEPT, "Progotify-Storage-Chor-Finder.exe")
+def version(s): return [int(x) for x in re.findall(r"\d+", s or "")[:4]]
+def keep():
+    """Puts a copy of the .exe in a folder of its own, so the icon still works when the download is deleted. Gives the one to start."""
+    if SELF.lower() == KEPT_EXE.lower(): return SELF
+    new = KEPT_EXE + ".new"; note = j(KEPT, "version.txt"); mine = re.search(r"ভার্সন ([\d.]+)", HTML).group(1)
+    try:
+        os.makedirs(KEPT, exist_ok=True)
+        if os.path.realpath(KEPT).lower() != j(os.path.realpath(os.path.dirname(KEPT)), os.path.basename(KEPT)).lower(): return SELF     # a link to somewhere else
+        b = slurp(SELF); had = (slurp(note) or b"").decode("utf-8", "replace")
+        if os.path.isfile(KEPT_EXE) and (version(had) > version(mine) or slurp(KEPT_EXE) == b): return KEPT_EXE
+        if os.path.lexists(new): os.remove(new)
+        with open(new, "xb") as f: f.write(b)
+        os.replace(new, KEPT_EXE)
+        with open(note, "w", encoding="utf-8") as f: f.write(mine)
+        return KEPT_EXE
+    except (OSError, TypeError): return KEPT_EXE if os.path.isfile(KEPT_EXE) else SELF
+def unkeep():
+    if SELF.lower() == KEPT_EXE.lower(): return                 # running from it
+    for n in (os.path.basename(KEPT_EXE), "version.txt", "App_Size_Report.html"):
+        try: os.remove(j(KEPT, n))
+        except OSError: pass
+    try: os.rmdir(KEPT)
+    except OSError: pass
+def login_state(want=None, later=False):
     """on: the .exe waits in the tray after sign-in, without admin rights, and scans only when its icon is clicked."""
     try:
         w = ctypes.WinDLL("wtsapi32"); b = ctypes.c_wchar_p(); n = ctypes.c_ulong()
@@ -1040,9 +1071,12 @@ def login_state(want=None):
         w.WTSFreeMemory(b)
     except Exception: me = False
     if not me or not os.environ.get("PROGOTIFY_EVENT") or not SELF.lower().endswith(".exe"): return {"on": False, "no": True}    # another person's admin account, or not the .exe
-    cmd = '"%s" --tray' % SELF; off = RUN + r"\Explorer\StartupApproved\Run"        # where Task Manager notes what it has switched off
+    off = RUN + r"\Explorer\StartupApproved\Run"        # where Task Manager notes what it has switched off
     try:
+        if want is not None or later:                           # the question is not asked again
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, NOTE, 0, winreg.KEY_SET_VALUE) as k: winreg.SetValueEx(k, "Asked", 0, winreg.REG_DWORD, 1)
         if want:
+            cmd = '"%s" --tray' % keep()
             with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN + r"\Run", 0, winreg.KEY_SET_VALUE) as k: winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, cmd)
         if want is not None:
             for p in (off,) if want else (off, RUN + r"\Run"):
@@ -1050,7 +1084,9 @@ def login_state(want=None):
                     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, p, 0, winreg.KEY_SET_VALUE) as k: winreg.DeleteValue(k, RUN_NAME)
                 except FileNotFoundError: pass
         stop = rvals(rkey(winreg.HKEY_CURRENT_USER, off)).get(RUN_NAME)
-        return {"on": rvals(rkey(winreg.HKEY_CURRENT_USER, RUN + r"\Run")).get(RUN_NAME) == cmd and not (stop and stop[0] & 1)}
+        if want is False: unkeep()
+        on = rvals(rkey(winreg.HKEY_CURRENT_USER, RUN + r"\Run")).get(RUN_NAME) in ['"%s" --tray' % x for x in (SELF, KEPT_EXE)] and not (stop and stop[0] & 1)
+        return {"on": on, "ask": not on and not rvals(rkey(winreg.HKEY_CURRENT_USER, NOTE)).get("Asked")}
     except OSError: return {"on": False}
 
 DEV = {"gen": 0, "l": None}
@@ -1141,6 +1177,7 @@ def measure():
     if isdir(t): assign("T", t, "temp", r"Windows\Temp", keep_orphans=False); orphan(r"Windows\Temp", t, "temp")
     here = os.path.dirname(sys.executable)      # do not count this tool's own unpacked files
     if os.path.basename(here).startswith("Progotify-"): owned[here.lower()] = -1
+    owned[KEPT.lower()] = -1
     if os.environ.get("PROGOTIFY_VIEW"): owned[os.environ["PROGOTIFY_VIEW"].lower()] = -1
     rt.start()
     scan_all()
@@ -1174,11 +1211,24 @@ def main():
     print("  (scanning only looks; nothing is deleted unless you choose it in the report)")
     print("  By progotify.com - free for everyone, not for sale\n")
     enable_backup_privilege()
-    res = measure()
+    url = None
+    if "--tray" in args:                                        # clicked in the tray: the widget opens at once and shows how far the scan is
+        CLEAN["state"] = "scan"; url = serve(""); tell_address(url); release_console()
+        def quit_early():
+            while CLEAN["state"] == "scan":
+                if window_gone(): os._exit(0)                   # closed during the scan, which only looks
+                time.sleep(.3)
+        threading.Thread(target=quit_early, daemon=True).start()
+    try: res = measure()
+    except Exception:
+        CLEAN["state"] = "error"
+        while url and not window_gone(): time.sleep(.5)
+        raise
     secs = time.perf_counter() - T0
     META.update(secs=round(secs, 1), admin=adm, pc=env.get("COMPUTERNAME", ""))
     html = page(res)
     out = save(html)
+    if url: CLEAN.update(data=pack_data(res), state="idle")
     print("  Done in %.1f seconds\n" % secs)
     print("  %-40s %10s   %s" % ("PROGRAM", "REAL SIZE", "WINDOWS SAYS"))
     print("  " + "-" * 66)
@@ -1186,14 +1236,18 @@ def main():
         print("  %-40s %10s   %s" % (a["n"][:40], human(a["s"]), human(a["r"]) if a["r"] else "-"))
     if out: print("\n  Report saved: " + out)
     if "--no-open" in args and "--serve" not in args: return
-    url = serve(html)
+    first = url is None; url = url or serve(html)
     if url and "--serve" in args: print("  URL " + url, flush=True)
-    if os.environ.get("PROGOTIFY_EVENT"):                       # started by the .exe: it shows the page in its own window
-        with open(j(os.path.dirname(sys.executable), "address.txt"), "w") as f: f.write(url or "")
+    if not first: pass
+    elif os.environ.get("PROGOTIFY_EVENT"):                     # started by the .exe: it shows the page in its own window
+        tell_address(url)
         if not url and out and "--no-open" not in args: subprocess.Popen([j(WIN, "explorer.exe"), out])
     elif "--no-open" not in args: subprocess.Popen([j(WIN, "explorer.exe"), url or out])   # explorer opens the browser without admin rights
     if not url: return
-    release_console()
+    if first: release_console()
+    try:
+        if login_state()["on"]: keep()                       # a newer download also renews the copy that waits in the tray
+    except Exception: pass
     # a small silent helper stays only while the report is open in the browser, for the "open folder" buttons
     t = time.monotonic()
     while not PAGE["seen"].wait(.5) and time.monotonic() - t < 90 and not window_gone(): pass
@@ -1209,6 +1263,8 @@ def window_gone():
     if not h: return False
     k = ctypes.WinDLL("kernel32"); k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
     return k.WaitForSingleObject(int(h), 0) == 0x102
+def tell_address(url):
+    with open(j(os.path.dirname(sys.executable), "address.txt"), "w") as f: f.write(url or "")
 def release_console():
     """Tell the launcher to close the black window and let go of it here too."""
     h = os.environ.get("PROGOTIFY_EVENT")
@@ -1228,7 +1284,9 @@ def serve(html):
     host = "127.0.0.1:%d" % s.getsockname()[1]; key = "/" + os.urandom(16).hex() + "/"
     body = [html.encode("utf-8")]
     lock = threading.Lock()
+    def dress(p): return p.replace("/*FONTS*/", "".join(re.findall(r"@font-face\{.*?\}", HTML))).replace("/*WIN*/0", "1").encode("utf-8")
     def page_now():
+        if not html and not CLEAN.get("data"): return dress(LOADING)
         return HTML.replace("/*DATA*/null", CLEAN["data"]).encode("utf-8") if CLEAN.get("data") else body[0]
     def one(c):
         try:
@@ -1247,8 +1305,10 @@ def serve(html):
                 same = hd.get("x-scan") == str(META.get("gen"))        # numbers from an older scan mean something else now
                 if verb == "GET" and not rest: code, out = "200 OK", page_now()
                 elif verb == "GET" and rest == "widget":
-                    code, out = "200 OK", WIDGET.replace("/*FONTS*/", "".join(re.findall(r"@font-face\{.*?\}", HTML))).replace("/*WIN*/0", "1").encode("utf-8")
+                    code, out = "200 OK", dress(WIDGET)
                 elif verb == "GET" and rest == "login": code, out = "200 OK", json.dumps(login_state()).encode()
+                elif verb == "GET" and rest == "disk": code, out = "200 OK", json.dumps(disk()).encode()
+                elif mine and rest == "login/later": code, out = "200 OK", json.dumps(login_state(later=True)).encode()
                 elif mine and rest in ("login/on", "login/off"): code, out = "200 OK", json.dumps(login_state(rest == "login/on")).encode()
                 elif verb == "GET" and rest == "live":          # stays connected while the page is open
                     c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n\r\nretry: 2000\n\n")
@@ -1261,7 +1321,7 @@ def serve(html):
                     return
                 elif verb == "GET" and rest in ("plan", "running") or mine and re.fullmatch(r"(close|kill)/\d{1,6}", rest):
                     with _clean:
-                        ok = CLEAN["state"] != "refresh" and (verb == "GET" or same)
+                        ok = CLEAN["state"] not in ("scan", "refresh") and (verb == "GET" or same)
                         if ok: USING[0] += 1
                     if not ok: code = "409 Conflict"
                     else:
@@ -1275,7 +1335,7 @@ def serve(html):
                 elif verb == "GET" and rest == "data": code, out = "200 OK", (CLEAN.get("data") or "null").encode()
                 elif mine and (rest == "refresh" or re.fullmatch(r"clean/\d{1,6}(,\d{1,6}){0,2000}", rest)):
                     with _clean:
-                        busy = CLEAN["state"] in ("run", "rescan", "refresh", "dev") or what == "clean" and not same
+                        busy = CLEAN["state"] in BUSY or what == "clean" and not same
                         if not busy:
                             d = CLEAN.get("data"); CLEAN.clear(); CLEAN.update(state="refresh" if what == "refresh" else "run", data=d)
                             stats["files"] = 0
@@ -1285,18 +1345,18 @@ def serve(html):
                         if what == "refresh": threading.Thread(target=refresh_run, daemon=True).start()
                         else: threading.Thread(target=clean_run, args=({int(x) for x in rest[6:].split(",")},)).start()
                 elif verb == "GET" and rest == "dev":
-                    if DEV["l"] is None or CLEAN["state"] in ("run", "dev"): code = "409 Conflict"
+                    if DEV["l"] is None or CLEAN["state"] in ("scan", "run", "dev"): code = "409 Conflict"
                     else: code, out = "200 OK", json.dumps(dev_list()).encode()
                 elif mine and rest == "dev":
                     with _clean:
-                        busy = CLEAN["state"] in ("run", "rescan", "refresh", "dev")
+                        busy = CLEAN["state"] in BUSY
                         if not busy: d = CLEAN.get("data"); CLEAN.clear(); CLEAN.update(state="dev", data=d); stats["files"] = 0
                     if busy: code = "409 Conflict"
                     else: code = "204 No Content"; threading.Thread(target=dev_find, daemon=True).start()
                 elif mine and re.fullmatch(r"dev(clean/\d{1,9}/\d{1,6}(,\d{1,6}){0,2000}|open/\d{1,9}/\d{1,6})", rest):    # <number of the search>/<which ones>
                     _, g, w = rest.split("/"); w = sorted({int(x) for x in w.split(",")}); act = what == "devclean"
                     with _clean:
-                        l = DEV["l"]; busy = l is None or int(g) != DEV["gen"] or CLEAN["state"] in ("run", "rescan", "refresh", "dev"); known = not busy and w[-1] < len(l)
+                        l = DEV["l"]; busy = l is None or int(g) != DEV["gen"] or CLEAN["state"] in BUSY; known = not busy and w[-1] < len(l)
                         if known and act: d = CLEAN.get("data"); CLEAN.clear(); CLEAN.update(state="run", data=d)
                     if busy: code = "409 Conflict"
                     elif known and act: code = "204 No Content"; threading.Thread(target=dev_clean, args=(w,)).start()
@@ -1332,4 +1392,4 @@ except Exception:
     print(); traceback.print_exc()
     if os.environ.get("PROGOTIFY_ERRORS"):                      # only the tests set this
         with open(os.environ["PROGOTIFY_ERRORS"], "a", encoding="utf-8") as f: traceback.print_exc(file=f)
-    input("\n  Something went wrong. Please send a screenshot of this window. Press Enter to close ")
+    if "--tray" not in sys.argv: input("\n  Something went wrong. Please send a screenshot of this window. Press Enter to close ")

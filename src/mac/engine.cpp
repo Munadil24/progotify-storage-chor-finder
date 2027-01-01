@@ -146,7 +146,7 @@ struct Root { string path; int app, cat; bool guess; std::unique_ptr<Node> node;
 struct Scan {
     vector<App> apps; vector<Root> roots; std::unordered_map<string, int> owned;       // lower-case path -> root, -1: not counted
     vector<std::pair<int, string>> greens; vector<std::pair<string, bool>> open; vector<std::pair<int, string>> sigs;
-    std::atomic<ll> denied{0}; std::mutex mu; std::set<std::pair<ll, ll>> links; int gen = 0; string json;
+    std::atomic<ll> denied{0}; std::mutex mu; std::set<std::pair<ll, ll>> links; int gen = 0; string json, top;
     bool has(const string &p) const { return owned.count(lower(p)); }
 };
 
@@ -377,9 +377,10 @@ std::shared_ptr<Scan> Engine::measure() {
     };
     vector<vector<int>> per(s.apps.size()); vector<vector<ll>> cats(s.apps.size(), vector<ll>(3, 0));
     for (size_t i = 0; i < s.roots.size(); i++) { Root &r = s.roots[i]; roll(*r.node, cats[r.app]); if (r.node->all) per[r.app].push_back((int)i); }
-    vector<std::pair<ll, string>> out;
+    vector<std::pair<ll, string>> out, big;                            // big: for the summary in the widget
     for (size_t i = 0; i < s.apps.size(); i++) {
         App &a = s.apps[i]; ll tot = cats[i][0] + cats[i][1] + cats[i][2]; if (a.kind != "app" && tot < 1 << 20) continue;
+        if (a.kind == "app") big.push_back({tot, a.name});
         ll lim = std::max(256ll << 10, tot / 400), z = 0, c = 0; auto &rs = per[i];
         std::sort(rs.begin(), rs.end(), [&](int p, int q) { return s.roots[p].node->all > s.roots[q].node->all; });
         string d; int go = -1, main = -1, first = -1;
@@ -394,6 +395,8 @@ std::shared_ptr<Scan> Engine::measure() {
             ",\"v\":" + quote(a.version) + ",\"p\":" + quote(a.publisher) + ",\"t\":\"" + a.kind + "\",\"r\":" + std::to_string(cats[i][INSTALL]) + ",\"s\":" + std::to_string(tot) + ",\"k\":{" + k + "},\"d\":[" + d + "],\"i\":\"\",\"w\":\"\"}"});
     }
     std::sort(out.begin(), out.end(), [](const std::pair<ll, string> &p, const std::pair<ll, string> &q) { return p.first > q.first; });
+    std::sort(big.begin(), big.end(), [](const std::pair<ll, string> &p, const std::pair<ll, string> &q) { return p.first > q.first; });
+    for (size_t i = 0; i < big.size() && i < 3; i++) s.top += (i ? ",{\"n\":" : "{\"n\":") + quote(big[i].second) + ",\"s\":" + std::to_string(big[i].first) + "}";
     char when[32]; time_t now = time(nullptr); tm lt; localtime_r(&now, &lt); strftime(when, sizeof when, "%d-%m-%Y %H:%M", &lt);
     char secs[32]; snprintf(secs, sizeof secs, "%.1f", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     { std::lock_guard<std::mutex> g(mu); s.gen = ++gen; }
@@ -434,6 +437,11 @@ void Engine::sweep(const string &path, bool dry, Swept &st, const Scan *s, std::
     close(fd);
 }
 ll Engine::freeSpace() const { struct statvfs v; return statvfs(pf.home.c_str(), &v) ? 0 : (ll)v.f_bavail * (ll)v.f_frsize; }
+
+string Engine::disk(const Scan *s) const {
+    struct statvfs v; ll size = statvfs(pf.home.c_str(), &v) ? 0 : (ll)v.f_blocks * (ll)v.f_frsize;
+    return "{\"n\":\"\",\"free\":" + std::to_string(freeSpace()) + ",\"size\":" + std::to_string(size) + ",\"top\":[" + (s ? s->top : "") + "]}";
+}
 
 vector<std::pair<int, vector<Proc>>> Engine::running(const Scan &s) const {
     std::map<int, vector<Proc>> r;
@@ -622,6 +630,7 @@ Answer Engine::handle(const string &verb, const string &path, const string &g) {
     size_t c = path.find('/'); string what = path.substr(0, c), arg = c == string::npos ? "" : path.substr(c + 1);
     bool get = verb == "GET", post = verb == "POST"; ll n = 0;
     if (get && path == "progress") return {200, progress()};
+    if (get && path == "disk") return {200, disk(s.get())};
     if (post && path == "access") { if (pf.askAccess) pf.askAccess(); return {204, ""}; }
     if (!s) return {409, ""};
     bool same = g == std::to_string(s->gen);                          // numbers from an older scan mean something else now

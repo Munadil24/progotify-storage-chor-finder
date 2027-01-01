@@ -72,6 +72,7 @@ int main() {
     // the requests of the page
     auto id = [&](const string &n) { string x = app(e.handle("GET", "data", "").body, n); return x.substr(5, x.find(',') - 5); }; auto gen = [&] { string x = e.handle("GET", "data", "").body; size_t i = x.find("\"gen\":") + 6; return x.substr(i, x.find(',', i) - i); };
     auto wait = [&] { for (int i = 0; i < 400; i++) { string x = e.handle("GET", "progress", "").body; if (in(x, "\"state\":\"done\"") || in(x, "error")) return x; usleep(25000); } return string("timeout"); };
+    { string k = e.handle("GET", "disk", "").body; CHECK(in(k, "\"top\":[{\"n\":") && in(k, "Google Chrome") && !in(k, "Gone App") && !in(k, "\"size\":0,")); }
     string g = gen(), chrome = id("Google Chrome"), zor = id("Zorbit Player"); string pl = e.handle("GET", "plan", g).body; CHECK(size(pl, "z", 10) && !in(pl, "macOS") && !in(pl, "Gone App"));
     CHECK(e.handle("POST", "clean/" + chrome, "999").status == 409); CHECK(e.handle("GET", "clean/" + chrome, g).status == 404); CHECK(e.handle("POST", "clean/x", g).status == 404); CHECK(e.handle("POST", "clean/", g).status == 404); CHECK(e.handle("POST", "nothing", g).status == 404);
     CHECK(e.handle("POST", "open/0", g).status == 204 && !shown.empty()); CHECK(e.handle("POST", "open/0", "999").status == 409); CHECK(e.handle("POST", "open/99999", g).status == 404);

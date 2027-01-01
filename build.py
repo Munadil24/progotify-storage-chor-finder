@@ -49,8 +49,9 @@ def pages(name):
 def script():
     """The whole tool as one Python script: scanner + worker + report page."""
     worker, page, widget = read(SRC / "worker.py"), pages("report.html"), read(SRC / "widget.html")     # the widget takes its fonts from the report
-    assert "'''" not in worker + page + widget
-    s = read(SRC / "scanner.py").replace("@@WORKER@@", worker).replace("@@HTML@@", page).replace("@@WIDGET@@", widget)
+    loading = read(SRC / "mac/loading.html")
+    assert "'''" not in worker + page + widget + loading
+    s = read(SRC / "scanner.py").replace("@@WORKER@@", worker).replace("@@HTML@@", page).replace("@@WIDGET@@", widget).replace("@@LOADING@@", loading)
     compile(s, "storage_chor_finder", "exec")
     assert MARK not in s.encode()
     return s

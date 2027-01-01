@@ -114,7 +114,7 @@ static void widget() {
     if (pop && IsWindowVisible(pop)) { hide(); return; }
     if (GetTickCount64() - hidden < 400) return;                                // this very click on the icon has just hidden it
     RECT a; POINT p; SystemParametersInfoW(SPI_GETWORKAREA, 0, &a, 0); GetCursorPos(&p);
-    int W = MulDiv(340, dpi, 96), H = least(MulDiv(460, dpi, 96), a.bottom - a.top), gap = MulDiv(10, dpi, 96);
+    int W = MulDiv(340, dpi, 96), H = least(MulDiv(650, dpi, 96), a.bottom - a.top), gap = MulDiv(10, dpi, 96);
     int x = least(p.x - W / 2, a.right - W - gap), y = p.y < (a.top + a.bottom) / 2 ? a.top + gap : a.bottom - H - gap;       // the taskbar may be at the top
     if (x < a.left + gap) x = a.left + gap;
     if (!pop) {

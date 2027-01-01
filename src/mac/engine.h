@@ -43,7 +43,7 @@ private:
     std::shared_ptr<Scan> cur; int gen = 0;
     std::string state = "scan"; std::vector<Item> items; long long before = 0, after = 0;
     std::atomic<long long> files{0}, live{0};
-    std::shared_ptr<Scan> measure();
+    std::shared_ptr<Scan> measure(); std::string disk(const Scan *s) const;
     void clean(std::vector<int> want, std::shared_ptr<Scan> s);
     std::shared_ptr<std::vector<Dev>> dev; int devGen = 0;
     void findDev(); void cleanDev(std::vector<int> want, std::shared_ptr<std::vector<Dev>> l);

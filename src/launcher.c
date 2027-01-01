@@ -98,7 +98,7 @@ static int start(const wchar_t *cmd) {
     static wchar_t b[8192]; wchar_t f[700], url[300] = L"", args[320]; char u[300] = ""; DWORD n = 0, rc = 1; HANDLE h, w[2];
     STARTUPINFOW si = { sizeof si }; PROCESS_INFORMATION pi;
     wcsncpy(b, cmd, 8191);
-    if (!CreateProcessW(NULL, b, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) return 1;
+    if (!CreateProcessW(NULL, b, NULL, NULL, TRUE, tray_mode ? CREATE_NO_WINDOW : 0, NULL, NULL, &si, &pi)) return 1;
     w[0] = pi.hProcess; w[1] = done;
     if (WaitForMultipleObjects(2, w, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
         _snwprintf(f, 700, L"%ls\\address.txt", dir);
@@ -140,7 +140,7 @@ int wmain(int argc, wchar_t **argv) {
         /* let go of the console first: closed later, its old handle numbers may already belong to something else */
         freopen("NUL", "w", stdout); freopen("NUL", "w", stderr); freopen("NUL", "r", stdin);
         FreeConsole(); if (!wait_in_tray()) return 0;
-        AllocConsole(); freopen("CONOUT$", "w", stdout); freopen("CONOUT$", "w", stderr); freopen("CONIN$", "r", stdin);      /* the scan is shown as usual */
+        wcscat(extra, L" --tray");              /* no black window: the widget shows how far the scan is */
     }
     SetConsoleTitleW(L"Progotify Storage Chor Finder");
     if (!elevated && !noadmin && !IsUserAnAdmin()) {
@@ -149,7 +149,7 @@ int wmain(int argc, wchar_t **argv) {
         printf("  Permission not given. Continuing without it; some folders will stay hidden.\n");
     }
     SetConsoleCtrlHandler(closing, TRUE);
-    if (!unpack(IsUserAnAdmin())) { printf("\n  Could not prepare the tool (disk full or blocked by antivirus). Press Enter to close "); fflush(stdout); getchar(); cleanup(); return 1; }
+    if (!unpack(IsUserAnAdmin())) { if (tray_mode) MessageBoxW(NULL, L"টুলটা চালু করা যায়নি। ডিস্কে জায়গা নেই, বা অ্যান্টিভাইরাস আটকে দিয়েছে।", L"Progotify স্টোরেজ চোর Finder", MB_ICONWARNING); printf("\n  Could not prepare the tool (disk full or blocked by antivirus). Press Enter to close "); fflush(stdout); getchar(); cleanup(); return 1; }
     SetEnvironmentVariableW(L"PROGOTIFY_SELF", self); SetEnvironmentVariableW(L"PROGOTIFY_VIEW", view);
     { SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE }; wchar_t n[32];
       done = CreateEventW(&sa, TRUE, FALSE, NULL); _snwprintf(n, 32, L"%llu", (unsigned long long)(ULONG_PTR)done); SetEnvironmentVariableW(L"PROGOTIFY_EVENT", n); }
